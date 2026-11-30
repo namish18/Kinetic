@@ -3,6 +3,7 @@ import User from '../models/User.js';
 import { extractPRMetrics, calculatePRScore, getContributorReputation } from '../services/contributionService.js';
 import { proposePayout } from '../services/flowService.js';
 import { verifyWebhookSignature } from '../middleware/verifyWebhookSignature.js';
+import { claimWebhookDelivery } from '../middleware/claimWebhookDelivery.js';
 import { checkProofOfBuild, commitsForEvent } from '../services/proofOfBuild.js';
 
 const router = express.Router();
@@ -12,7 +13,7 @@ const router = express.Router();
  * Listens for GitHub webhook events and verifies HMAC-SHA256 signature.
  * The moment a new PR gets merged to the target branch, the payout will be calculated.
  */
-router.post('/github', verifyWebhookSignature, async (req, res) => {
+router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req, res) => {
   try {
     const event = req.headers['x-github-event'];
 
