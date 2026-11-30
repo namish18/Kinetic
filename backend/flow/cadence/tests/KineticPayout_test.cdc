@@ -12,6 +12,36 @@ access(all) fun setup() {
     Test.expect(err, Test.beNil())
 }
 
+access(all) fun currentSigners(): [Address] {
+    let script = "
+        import KineticPayout from \"KineticPayout\"
+        access(all) fun main(): [Address] {
+            let treasury = getAccount(0xf8d6e0586b0a20c7)
+                .capabilities.get<&{KineticPayout.OrgTreasuryPublic}>(/public/OrgTreasuryPublic)
+                .borrow() ?? panic(\"Treasury capability not found\")
+            return treasury.getAuthorizedSigners()
+        }
+    "
+    let result = Test.executeScript(script, [])
+    Test.expect(result, Test.beSucceeded())
+    return result.returnValue! as! [Address]
+}
+
+access(all) fun currentThreshold(): Int {
+    let script = "
+        import KineticPayout from \"KineticPayout\"
+        access(all) fun main(): Int {
+            let treasury = getAccount(0xf8d6e0586b0a20c7)
+                .capabilities.get<&{KineticPayout.OrgTreasuryPublic}>(/public/OrgTreasuryPublic)
+                .borrow() ?? panic(\"Treasury capability not found\")
+            return treasury.getThreshold()
+        }
+    "
+    let result = Test.executeScript(script, [])
+    Test.expect(result, Test.beSucceeded())
+    return result.returnValue! as! Int
+}
+
 access(all) fun testAdministratorCanAddAuthorizedSigner() {
     let tx = Test.Transaction(
         code: "
@@ -31,6 +61,7 @@ access(all) fun testAdministratorCanAddAuthorizedSigner() {
     )
     let result = Test.executeTransaction(tx)
     Test.expect(result, Test.beSucceeded())
+    Test.expect(currentSigners().contains(nonAdmin.address), Test.beTrue())
 }
 
 access(all) fun testAdministratorCanSetRequiredApprovals() {
@@ -52,9 +83,11 @@ access(all) fun testAdministratorCanSetRequiredApprovals() {
     )
     let result = Test.executeTransaction(tx)
     Test.expect(result, Test.beSucceeded())
+    Test.assertEqual(2, currentThreshold())
 }
 
 access(all) fun testNonAdministratorCannotAddAuthorizedSigner() {
+    let signersBefore = currentSigners()
     let tx = Test.Transaction(
         code: "
             import KineticPayout from \"KineticPayout\"
@@ -74,22 +107,11 @@ access(all) fun testNonAdministratorCannotAddAuthorizedSigner() {
     let result = Test.executeTransaction(tx)
     Test.expect(result, Test.beFailed())
 
-    let script = "
-        import KineticPayout from \"KineticPayout\"
-        access(all) fun main(): [Address] {
-            let treasury = getAccount(0xf8d6e0586b0a20c7)
-                .capabilities.get<&{KineticPayout.OrgTreasuryPublic}>(/public/OrgTreasuryPublic)
-                .borrow() ?? panic(\"Treasury capability not found\")
-            return treasury.getAuthorizedSigners()
-        }
-    "
-    let state = Test.executeScript(script, [])
-    Test.expect(state, Test.beSucceeded())
-    let signers = state.returnValue! as! [Address]
-    Test.expect(signers.contains(0x0000000000000001), Test.beFalse())
+    Test.assertEqual(signersBefore, currentSigners())
 }
 
 access(all) fun testNonAdministratorCannotChangeRequiredApprovals() {
+    let thresholdBefore = currentThreshold()
     let tx = Test.Transaction(
         code: "
             import KineticPayout from \"KineticPayout\"
@@ -109,17 +131,5 @@ access(all) fun testNonAdministratorCannotChangeRequiredApprovals() {
     let result = Test.executeTransaction(tx)
     Test.expect(result, Test.beFailed())
 
-    let script = "
-        import KineticPayout from \"KineticPayout\"
-        access(all) fun main(): Int {
-            let treasury = getAccount(0xf8d6e0586b0a20c7)
-                .capabilities.get<&{KineticPayout.OrgTreasuryPublic}>(/public/OrgTreasuryPublic)
-                .borrow() ?? panic(\"Treasury capability not found\")
-            return treasury.getThreshold()
-        }
-    "
-    let state = Test.executeScript(script, [])
-    Test.expect(state, Test.beSucceeded())
-    let threshold = state.returnValue! as! Int
-    Test.assertEqual(2, threshold)
+    Test.assertEqual(thresholdBefore, currentThreshold())
 }
