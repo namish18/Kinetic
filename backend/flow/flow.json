@@ -3,7 +3,8 @@
 		"KineticPayout": {
 			"source": "./cadence/contracts/KineticPayout.cdc",
 			"aliases": {
-				"testnet": "0xad4936d3ee4b3b32"
+				"testnet": "0xad4936d3ee4b3b32",
+				"testing": "0xf8d6e0586b0a20c7"
 			}
 		}
 	},
