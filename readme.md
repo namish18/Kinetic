@@ -122,7 +122,7 @@ You will also need the following external accounts and credentials:
    | `PORT` | No | Defaults to `5000` |
    | `FRONTEND_URL` | No | Defaults to `http://localhost:3000` |
    | `GITHUB_CALLBACK_URL` | No | Defaults to `http://localhost:5000/api/auth/github/callback` |
-   | `GITHUB_PAT` | No | Verifies Proof-of-Build and raises GitHub API rate limits. Without it, new contributions are not scored |
+   | `GITHUB_PAT` | No | Required to verify Proof-of-Build against GitHub Actions. Without it, verification cannot complete and contributions are not scored until verification succeeds. |
    | `FLOW_ADDRESS` | No | `0x` followed by 16 hexadecimal characters. Needed to read on-chain payouts |
    | `FLOW_CONTRACT_ADDRESS` | No | Defaults to `FLOW_ADDRESS` |
    | `FLOW_PRIVATE_KEY` | No | 64 hexadecimal characters. Without it the server runs but on-chain payout transactions fail |
@@ -208,26 +208,33 @@ Kinetic moves beyond "vanity metrics" (like commit counts or lines of code) by e
 
 ```mermaid
 graph TD
-    A[Merged PR] --> B[Calculate Five PR Metrics]
-    B --> C{Anti-Gaming Filters}
-    C -- Rejected --> D[Score: 0]
-    C -- Accepted --> E[Weighted Base Score]
-    E --> F[Reputation Multiplier]
-    F --> G[Timestamp-Based Spam Penalty]
-    G --> H[Final PR Score]
+    A[Merged PR in a registered repository] --> B{Proof-of-Build verified?}
+    B -- No --> C[No PR score or reputation credit]
+    B -- Yes --> D[Calculate five PR metrics]
+    D --> E{Anti-Gaming filters}
+    E -- Rejected --> F[PR score: 0]
+    E -- Accepted --> G[Repository-weighted base score]
+    G --> H[Contributor reputation multiplier]
+    H --> I[Timestamp-based spam penalty]
+    I --> J[Final PR score]
+    J --> K[Scale by 20; accumulate points]
+    K --> L[Contributor score capped at 100]
 ```
 
 #### 3. Core Scoring Components
 
 | Layer | Component | Description |
 | :--- | :--- | :--- |
+| **Eligibility** | **Proof-of-Build** | A merged PR in a registered repository is eligible only after GitHub Actions verifies its PR head commit or merge commit. Runs must be triggered by that commit (push, pull_request, or merge_group); at least one latest workflow/event run must succeed, and no latest run may be pending or have a failing conclusion. |
 | **Filter** | **Anti-Gaming** | Rejects PRs with quality below 0.3 or review below 0.3, and PRs where both impact and complexity are below 0.2. |
-| **Base** | **Impact & Complexity** | Impact uses changed files and commit count; complexity uses logarithmic scaling of additions and deletions, capped at 10,000 changed lines. |
-| **Base** | **Review** | Calculated from the number of review comments using `min(1, (review_comments / 10) + 0.5)`. |
+| **Base** | **Impact** | `min(1, ((changed_files * 2) + commits) / 50)`. |
+| **Base** | **Complexity** | `min(1, log(additions + deletions + 1) / log(10001))`. |
+| **Base** | **Review** | `min(1, (review_comments / 10) + 0.5)`. |
 | **Base** | **Quality** | Starts at 0.8; adds 0.1 if deletions exceed additions and 0.1 if the PR is merged, capped at 1.0. |
 | **Base** | **Priority** | Scores 1.0 when a PR label contains priority, high, critical, or urgent; otherwise scores 0.4. |
-| **Incentive** | **Reputation (1.5x cap)** | A multiplier based on accepted PR count, average review score, historical impact, and consistency; normalized logarithmically and capped at 1.5x. |
-| **Stability** | **Spam Penalty** | Applies a timestamp-based penalty using PR submission history; submissions less than 10 minutes apart trigger an additional 20% penalty. |
+| **Base** | **Weights** | The five metrics use repository-specific weights when configured; otherwise each defaults to 0.2. |
+| **Incentive** | **Reputation (1.5x cap)** | Based only on Proof-of-Build-verified eligible PRs; combines accepted PR count, average review score, historical impact, and consistency, then applies logarithmic normalization and a multiplier capped at 1.5. |
+| **Stability** | **Spam Penalty** | For (k > 1) timestamps, applies `1 / (1 + 0.1 * (k - 1))`; multiplies by 0.8 when the last two timestamps supplied are less than 10 minutes apart. Rounded to four decimals. |
 
 #### 4. The Math Behind the Meritocracy
 
@@ -237,7 +244,7 @@ $$
 FinalScore = round(BaseScore \times ReputationMultiplier \times SpamPenalty, 4)
 $$
 
-The base score is the weighted sum of five PR metrics: impact, complexity, quality, review, and priority. The reputation multiplier is logarithmically normalized and capped at 1.5. The spam penalty is based on available PR timestamp history; when no timestamp history is supplied, the penalty is 1.0.
+Only Proof-of-Build-verified PRs from registered repositories enter scoring or reputation calculations. The base score is the repository-weighted sum of impact, complexity, quality, review, and priority (default weight 0.2 each). The reputation value is calculated from eligible PR history using configurable coefficients (defaults: 10, 25, 30, and 20), normalized as max(0, log(R + 1) / log(501)), and converted to a multiplier capped at 1.5. With zero or one timestamp the spam penalty is 1.0; otherwise the count penalty is applied, with the additional 0.8 factor when the last two timestamps supplied are less than 10 minutes apart. The final score is rounded to four decimals. Each PR score is multiplied by 20 and rounded to one decimal to produce contribution points; the accumulated contributor score is rounded to one decimal and capped at 100.
 
 ### Decentralized Identity
 
