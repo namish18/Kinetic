@@ -50,10 +50,8 @@ access(all) contract KineticPayout {
         access(all) var nextPayoutId: UInt64
         access(all) var authorizedSigners: [Address]
         access(all) var requiredApprovals: Int
-        access(contract) let administrator: Address
         
-        init(administrator: Address, signers: [Address]) {
-            self.administrator = administrator
+        init(signers: [Address]) {
             self.vault <- FlowToken.createEmptyVault(vaultType: Type<@FlowToken.Vault>())
             self.payouts = {}
             self.nextPayoutId = 1
@@ -67,31 +65,13 @@ access(all) contract KineticPayout {
             emit DepositReceived(amount: amount)
         }
 
-        access(all) fun addAuthorizedSigner(
-            signer: Address,
-            admin: auth(BorrowValue) &Account
-        ) {
-            pre {
-                admin.address == self.administrator:
-                    "Unauthorized: only the treasury administrator can add signers"
-            }
-
+        access(all) fun addAuthorizedSigner(signer: Address) {
             if !self.authorizedSigners.contains(signer) {
                 self.authorizedSigners.append(signer)
             }
         }
 
-        access(all) fun setRequiredApprovals(
-            count: Int,
-            admin: auth(BorrowValue) &Account
-        ) {
-            pre {
-                admin.address == self.administrator:
-                    "Unauthorized: only the treasury administrator can change approval requirements"
-                count > 0:
-                    "Required approvals must be greater than zero"
-            }
-
+        access(all) fun setRequiredApprovals(count: Int) {
             self.requiredApprovals = count
         }
 
@@ -168,10 +148,7 @@ access(all) contract KineticPayout {
 
     init() {
         let signers: [Address] = [self.account.address]
-        let treasury <- create OrgTreasury(
-            administrator: self.account.address,
-            signers: signers
-        )
+        let treasury <- create OrgTreasury(signers: signers)
         
         self.account.storage.save(<-treasury, to: /storage/OrgTreasury)
         
