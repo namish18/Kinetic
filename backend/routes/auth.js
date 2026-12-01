@@ -139,11 +139,12 @@ router.post('/register-did', authenticateToken, requireRole('contributor'), vali
         user.didDocument = identityDoc;
         await user.save();
 
-        const token = jwt.sign(
-            { id: user._id, github: user.github, did: user.did, role: user.role },
-            process.env.JWT_SECRET,
-            { expiresIn: '7d' }
-        );
+        const token = issueToken({
+            id: user._id,
+            github: user.github,
+            did: user.did,
+            role: user.role
+        });
 
         res.status(200).json({
             success: true,
