@@ -1,7 +1,6 @@
 import express from "express";
 import { authenticateToken } from "../middleware/auth.js";
 import { requireRole } from "../middleware/authorization.js";
-import User from "../models/User.js";
 import {
     approvePayout,
     executePayout,
