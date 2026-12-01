@@ -4,177 +4,140 @@
 
 # FINAL ALGORITHM
 
-## Step 0: Inputs
+This document describes the scoring behavior implemented by \`backend/services/contributionService.js\` and its Proof-of-Build and spam-penalty helpers. It is documentation only; the formulas and runtime behavior are defined by the implementation.
 
+## Step 0: Scoring Scope and Inputs
 
-For each PR *i*:
+The main contributor-scoring flow considers merged pull requests authored by the contributor in repositories registered with Kinetic. PR details must be indexed before scoring.
 
-* impactᵢ ∈ [0,1]
-* complexityᵢ ∈ [0,1] *(log-scaled)*
-* qualityᵢ ∈ [0,1]
-* reviewᵢ ∈ [0,1]
-* priorityᵢ ∈ [0,1]
-* contributor reputation Rᵢ
+Each PR is evaluated using five normalized metrics: impact, complexity, quality, review, and priority. Repository-specific metric weights may be configured. If no repository weights are supplied, each metric has a default weight of 0.2. The reputation influence constant is \`λ = 0.5\`, and the reputation normalization reference maximum is 500.
 
-Global:
+## Step 1: Proof-of-Build Eligibility Gate
 
-* Repository-specific weights for impact, complexity, quality, review, and priority.
-* Reputation influence constant: λ = 0.5.
-* Maximum PR complexity input: 10,000 changed lines.
+A merged PR is eligible for scoring and reputation only when its Proof-of-Build status is \`verified\`. Kinetic checks the PR head commit first and then the merge commit, when available, in the repository into which the PR was merged.
 
----
+- Workflow runs must be associated with the exact commit SHA being checked.
+- Only runs triggered by the commit itself count: \`push\`, \`pull_request\`, and \`merge_group\`. Scheduled and manually dispatched runs are ignored.
+- For each workflow/event pair, Kinetic considers the latest run. A commit is verified when at least one considered run succeeded and no considered latest run is pending or has a failing conclusion (\`failure\`, \`timed_out\`, or \`startup_failure\`).
+- A failed or pending head-commit check does not prevent Kinetic from checking the merge commit.
+- If neither commit verifies, the PR is not scored and does not contribute to reputation. Its submission timestamp is still included in the timestamp history used for spam penalties.
+- If \`GITHUB_PAT\` is unavailable or GitHub cannot be checked, verification is unknown; the PR is not scored until verification can be completed. Unknown checks are not stored as a final verdict and can be retried.
+- A repository with no qualifying successful GitHub Actions run cannot produce a verified contribution.
 
-## Proof-of-Build Gate
+Only verified PRs from registered repositories proceed to metric calculation and reputation aggregation.
 
-A merged PR is scored only if GitHub Actions passed on its own commit: its head commit or its merge commit.
+## Step 2: PR Metric Calculation
 
-* Runs are looked up by commit SHA in the repository the PR was merged into, so a run from another commit or a fork does not count.
-* Only runs the commit triggered count (`push`, `pull_request`, `merge_group`). Scheduled and manual runs do not.
-* A commit passes if at least one of those runs succeeded and the latest run of every workflow finished without failing.
-* A PR that does not pass gets no score and no payout, and does not count toward reputation. It still counts toward the spam penalty.
-
-Repositories that do not use GitHub Actions therefore produce no scores.
-
----
-
-## Step 1: Anti-Gaming Filters
-
-### 1.1 Minimum Quality Threshold
-
-```
-if qualityᵢ < 0.3 OR reviewᵢ < 0.3:
-    discard PR (score = 0)
-```
-
-### 1.2 Spam / Micro PR Filter
-
-```
-if impactᵢ < 0.2 AND complexityᵢ < 0.2:
-    discard PR
-```
-
----
-
-## Step 2: Base Score
-
-```
-Baseᵢ =
-  w₁*impactᵢ +
-  w₂*complexityᵢ +
-  w₃*qualityᵢ +
-  w₄*reviewᵢ +
-  w₅*priorityᵢ
-```
----
-
-## Step 3: Complexity Anti-Gaming (Already Applied)
-
-Ensure:
-
-```
-complexity = min(1, log(additions + deletions + 1) / log(10001))
-```
-
-Prevents artificially large PRs
-
----
-
-## Step 4: Reputation System
-
-### 4.1 Compute Raw Reputation
-
-```
-Rᵢ =
-  α*(accepted_PRs) +
-  β*(avg_review_score) +
-  γ*(historical_impact) +
-  δ*(consistency)
-```
-Default reputation weights (configurable through environment variables):
-
-- α (accepted PRs) = 10
-- β (average review score) = 25
-- γ (historical impact) = 30
-- δ (consistency) = 20
-
-The reputation calculation uses these weights unless custom weights are supplied.
-
-### Consistency Score Calculation
-
-- No eligible PRs: consistency = 0.
-- One eligible PR: consistency = 0.5.
-- Otherwise, consistency is calculated using the number of unique active calendar weeks:
-
-  `consistency = min(1.0, max(0.2, unique_active_weeks / 5))`
-
-The calculation uses PR merge timestamps, falling back to update timestamps when necessary.
----
-
-### 4.2 Normalize Reputation
-
-R_norm = max(0, log(R + 1) / log(501))
-
----
-
-### 4.3 Reputation Multiplier (Capped)
-
-RepMult = min(1.5, 1 + 0.5 * min(1, R_norm))
-
-The multiplier is capped at 1.5 to limit the influence of historical reputation.
-
----
-
-## Step 5: PR Metric Calculation
-
-The scoring service extracts five metrics from each pull request:
+The scoring service derives the following values from GitHub PR data:
 
 | Metric | Implementation |
 |---|---|
-| Impact | `min(1, ((changed_files * 2) + commits) / 50)` |
-| Complexity | Logarithmic scaling of additions and deletions, capped at 1 |
-| Quality | Starts at 0.8; adds 0.1 if deletions exceed additions and 0.1 if the PR is merged; capped at 1 |
-| Review | `min(1, (review_comments / 10) + 0.5)` |
-| Priority | 1.0 if a label contains priority, high, critical, or urgent; otherwise 0.4 |
+| Impact | \`min(1, ((changed_files * 2) + commits) / 50)\` |
+| Complexity | \`min(1, log(additions + deletions + 1) / log(10001))\` |
+| Quality | Starts at 0.8; add 0.1 when deletions exceed additions and add 0.1 when the PR is merged; cap at 1.0. |
+| Review | \`min(1, (review_comments / 10) + 0.5)\` |
+| Priority | 1.0 if any PR label contains \`priority\`, \`high\`, \`critical\`, or \`urgent\` (case-insensitive); otherwise 0.4. |
 
+The complexity input is the sum of additions and deletions. The logarithmic formula caps the normalized value at 1.0 once the changed-line count reaches the 10,000-line scale.
 
-## Step 6: Final Score
+## Step 3: Anti-Gaming Filters
 
-```
-Final PR Score =
-  round(Base Score × Reputation Multiplier × Spam Penalty, 4)
-```
+A PR receives a zero score if either condition is true:
 
-### Spam Penalty
+\`\`\`
+quality < 0.3 OR review < 0.3
+impact < 0.2 AND complexity < 0.2
+\`\`\`
 
-When PR timestamp history is provided:
+The first condition enforces the minimum quality and review thresholds. The second rejects a PR only when both impact and complexity are below 0.2.
 
-- If there is at most one timestamp, the penalty is 1.0.
-- For multiple timestamps, the base penalty is:
+## Step 4: Weighted Base Score
 
-  `1 / (1 + 0.1 * (k - 1))`
+For a PR that passes the filters:
 
-- If the two most recent PR submissions are less than 10 minutes apart, an additional 20% penalty is applied.
+\`\`\`
+BaseScore =
+  w_impact     * impact +
+  w_complexity * complexity +
+  w_quality    * quality +
+  w_review     * review +
+  w_priority   * priority
+\`\`\`
+
+The repository's configured weights are used when present. Otherwise, the defaults are 0.2 for each of the five metrics.
+
+## Step 5: Contributor Reputation
+
+Reputation is calculated from the contributor's Proof-of-Build-verified PRs in the scoring set. The evidence values are:
+
+- \`acceptedPRs\`: number of eligible PR records.
+- \`avgReviewScore\`: average review metric across eligible PRs.
+- \`historicalImpact\`: sum of impact metrics across eligible PRs.
+- \`consistency\`: 0 when there are no eligible PRs; 0.5 for one eligible PR; otherwise \`min(1.0, max(0.2, unique_active_calendar_weeks / 5))\`. Calendar weeks are derived from merge timestamps, falling back to update timestamps.
+
+Raw reputation is:
+
+\`\`\`
+R = α * acceptedPRs
+  + β * avgReviewScore
+  + γ * historicalImpact
+  + δ * consistency
+\`\`\`
+
+Default coefficients are α = 10, β = 25, γ = 30, and δ = 20. These coefficients can be overridden by configured reputation weights. The implementation clamps average review score and consistency to [0, 1], clamps accepted PR count and historical impact to non-negative values, and rounds raw reputation to two decimal places.
+
+The normalized reputation and multiplier are:
+
+\`\`\`
+R_norm = max(0, log(R + 1) / log(501))
+RepMult = min(1.5, 1 + 0.5 * min(1, R_norm))
+\`\`\`
+
+The multiplier therefore ranges from 1.0 to 1.5. The same contributor reputation is applied to each eligible PR in the current scoring calculation.
+
+## Step 6: Timestamp-Based Spam Penalty and Final PR Score
+
+The scoring flow collects submission timestamps from the registered-repository PR events, preferring \`created_at\` and falling back to \`merged_at\`. Unverified PR submissions remain in this timestamp history, even though they are excluded from metric scoring and reputation.
+
+For the timestamp array supplied to a PR calculation:
+
+- With zero or one timestamp, the penalty is 1.0.
+- For \`k > 1\`, the base penalty is \`1 / (1 + 0.1 * (k - 1))\`.
+- If the last two timestamps in the supplied array are less than 10 minutes apart, the base penalty is multiplied by 0.8.
 - The penalty is rounded to four decimal places.
 
-If timestamp history is not provided, the scoring function uses a neutral penalty of 1.0.
+The final PR score is:
 
-## Step 7: Organization Contributor Score
+\`\`\`
+FinalPRScore = round(BaseScore * RepMult * SpamPenalty, 4)
+\`\`\`
 
-The organization scoring service calculates contributor scores using
-their eligible merged PRs and repository-specific weights.
+If a PR fails an anti-gaming filter, its score is zero. Otherwise, the formula above is used.
 
-- Each PR score is scaled by 20 to calculate contribution points.
-- Contributor points are accumulated across eligible PRs.
-- The final contributor score is capped at 100.
+## Step 7: Contribution Points and Contributor Score
+
+Each PR score is converted to contribution points:
+
+\`\`\`
+PRPoints = round(FinalPRScore * 20, 1)
+\`\`\`
+
+Points are accumulated across eligible PRs. The contributor's final score is rounded to one decimal place and capped at 100:
+
+\`\`\`
+ContributorScore = min(100, round(sum(PRPoints), 1))
+\`\`\`
+
+The score calculation persists per-PR score details and the algorithm/configuration snapshot. Proof-of-Build-unverified PRs are excluded from the scored PR list and reputation evidence.
 
 ## Step 8: Payout Calculation
 
-The implementation supports two payout paths:
+Payout allocation is separate from the contribution-scoring formulas above. The repository currently documents two payout paths:
 
 ### 8.1 PR Webhook Payout
 
 - Calculates payout using the normalized individual PR score.
-- Payout = `min(10, round(PRScore × 0.1, 3))` FLOW.
+- Payout = \`min(10, round(PRScore × 0.1, 3))\` FLOW.
 - The payout is capped at 10 FLOW per PR.
 
 ### 8.2 Organization Payout
@@ -183,8 +146,7 @@ The implementation supports two payout paths:
 - Payout = Contributor Total Score × 5 FLOW.
 - If the contributor has no linked wallet, the payout is marked as pending.
 
-These scoring-related payout calculations are separate and do not use
-proportional distribution of a shared bounty pool.
+These payout calculations are not part of the MSTS PR score formula and do not guarantee that total payouts equal a predefined bounty pool.
 
 ---
 

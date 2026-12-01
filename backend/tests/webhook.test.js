@@ -2,6 +2,7 @@ import { mock, after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import request from 'supertest';
+import express from 'express';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
@@ -36,6 +37,8 @@ mock.module('@helia/json', {
 });
 
 const app = (await import('../server.js')).default;
+const { claimWebhookDelivery } = await import('../middleware/claimWebhookDelivery.js');
+const { default: WebhookDelivery } = await import('../models/WebhookDelivery.js');
 
 // server.js starts the database connection during import. Wait for the
 // in-memory MongoDB connection before running requests.
@@ -51,6 +54,58 @@ const generateSignature = (payload, customSecret = secret) => {
   return `sha256=${hmac.update(JSON.stringify(payload)).digest('hex')}`;
 };
 
+
+describe('SEC-02: GitHub webhook delivery idempotency', () => {
+  const idempotencyApp = express();
+  let handled = 0;
+
+  idempotencyApp.post('/delivery', claimWebhookDelivery, async (_req, res) => {
+    handled += 1;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    res.status(200).send('handled');
+  });
+
+  test('processes a unique delivery once and acknowledges a repeat', async () => {
+    await WebhookDelivery.deleteMany({});
+    handled = 0;
+    const deliveryId = crypto.randomUUID();
+
+    const first = await request(idempotencyApp)
+      .post('/delivery')
+      .set('X-GitHub-Delivery', deliveryId);
+    const duplicate = await request(idempotencyApp)
+      .post('/delivery')
+      .set('X-GitHub-Delivery', deliveryId);
+
+    assert.equal(first.status, 200);
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.body.duplicate, true);
+    assert.equal(handled, 1);
+    assert.equal(await WebhookDelivery.countDocuments({ deliveryId }), 1);
+  });
+
+  test('concurrent deliveries with the same ID cannot both execute', async () => {
+    await WebhookDelivery.deleteMany({});
+    handled = 0;
+    const deliveryId = crypto.randomUUID();
+
+    const responses = await Promise.all([
+      request(idempotencyApp).post('/delivery').set('X-GitHub-Delivery', deliveryId),
+      request(idempotencyApp).post('/delivery').set('X-GitHub-Delivery', deliveryId)
+    ]);
+
+    assert.deepEqual(responses.map(response => response.status), [200, 200]);
+    assert.equal(responses.filter(response => response.body.duplicate).length, 1);
+    assert.equal(handled, 1);
+    assert.equal(await WebhookDelivery.countDocuments({ deliveryId }), 1);
+  });
+
+  test('rejects requests without a GitHub delivery ID', async () => {
+    const response = await request(idempotencyApp).post('/delivery');
+    assert.equal(response.status, 400);
+  });
+});
+
 describe('SEC-01: GitHub Webhook Signature Verification', () => {
   test('Valid signature -> 200 OK', async () => {
     const payload = { action: 'opened' };
@@ -58,6 +113,7 @@ describe('SEC-01: GitHub Webhook Signature Verification', () => {
 
     const res = await request(app)
       .post('/api/webhook/github')
+      .set('X-GitHub-Delivery', crypto.randomUUID())
       .set('X-Hub-Signature-256', signature)
       .set('X-GitHub-Event', 'issues')
       .send(payload);
@@ -68,6 +124,7 @@ describe('SEC-01: GitHub Webhook Signature Verification', () => {
   test('Missing signature -> 401 Unauthorized', async () => {
     const res = await request(app)
       .post('/api/webhook/github')
+      .set('X-GitHub-Delivery', crypto.randomUUID())
       .set('X-GitHub-Event', 'pull_request')
       .send({ action: 'opened' });
 

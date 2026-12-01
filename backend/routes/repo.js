@@ -1,4 +1,4 @@
-﻿import express from 'express';
+import express from 'express';
 import { authenticateToken, requireRole } from '../middleware/auth.js';
 import User from '../models/User.js';
 import { proposePayout } from '../services/flowService.js';
