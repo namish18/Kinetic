@@ -15,7 +15,10 @@ export function requireRole(...allowedRoles) {
         }
 
         try {
-            const account = await User.findById(req.user.id).select('role');
+            const accountQuery = User.findById(req.user.id);
+            const account = await (typeof accountQuery.select === 'function'
+                ? accountQuery.select('role')
+                : accountQuery);
             if (!account) {
                 return res.status(401).json({ error: 'Authenticated account no longer exists' });
             }
