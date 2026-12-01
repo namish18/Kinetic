@@ -1,5 +1,6 @@
 import express from "express";
 import { authenticateToken } from "../middleware/auth.js";
+import { requireRole } from "../middleware/authorization.js";
 import User from "../models/User.js";
 import {
     approvePayout,
@@ -15,18 +16,6 @@ import {
 
 const router = express.Router();
 
-async function requireOrganization(req, res) {
-    const organization = await User.findById(req.user.id);
-    if (!organization) {
-        res.status(404).json({ error: "Organization account not found" });
-        return null;
-    }
-    if (organization.role !== "organization") {
-        res.status(403).json({ error: "Only organization accounts can manage payout proposals" });
-        return null;
-    }
-    return organization;
-}
 
 function isValidPayoutId(value) {
     const id = String(value);
@@ -46,9 +35,8 @@ function toResponse(record, requiredApprovals) {
     };
 }
 
-router.get("/:payoutId", authenticateToken, async (req, res) => {
+router.get("/:payoutId", authenticateToken, requireRole("organization"), async (req, res) => {
     try {
-        if (!(await requireOrganization(req, res))) return;
         if (!isValidPayoutId(req.params.payoutId)) {
             return res.status(400).json({ error: "Payout ID must be a positive integer" });
         }
@@ -64,7 +52,7 @@ router.get("/:payoutId", authenticateToken, async (req, res) => {
     }
 });
 
-router.post("/:payoutId/approve", authenticateToken, async (req, res) => {
+router.post("/:payoutId/approve", authenticateToken, requireRole("organization"), async (req, res) => {
     try {
         if (!(await requireOrganization(req, res))) return;
         if (!isValidPayoutId(req.params.payoutId)) {
@@ -105,7 +93,7 @@ router.post("/:payoutId/approve", authenticateToken, async (req, res) => {
     }
 });
 
-router.post("/:payoutId/execute", authenticateToken, async (req, res) => {
+router.post("/:payoutId/execute", authenticateToken, requireRole("organization"), async (req, res) => {
     try {
         if (!(await requireOrganization(req, res))) return;
         if (!isValidPayoutId(req.params.payoutId)) {
