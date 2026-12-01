@@ -1,6 +1,6 @@
 
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireRole } from '../middleware/auth.js';
 
 import {
     createFundingEpoch,
@@ -33,7 +33,7 @@ function handleError(res, error) {
     return res.status(status).json({ message });
 }
 
-router.use(authenticateToken);
+router.use(authenticateToken, requireRole('organization'));
 
 // Create an epoch
 router.post('/', async (req, res) => {
