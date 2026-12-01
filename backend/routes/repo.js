@@ -1,6 +1,6 @@
 ﻿import express from 'express';
 import { authenticateToken } from '../middleware/auth.js';
-import { requireRole } from '../middleware/authorization.js';
+import { requireRole, organizationOwnsRepository } from '../middleware/authorization.js';
 import User from '../models/User.js';
 import { proposePayout } from '../services/flowService.js';
 import { getTreasuryBalance } from '../services/flowTreasuryService.js';
@@ -187,10 +187,9 @@ router.get('/repositories/:repoId/branches', authenticateToken, requireRole('org
         const repoName = req.normalizedRepoId;
         const organization = await User.findById(req.user.id).select('repositories');
         if (!organization) return res.status(404).json({ error: 'Organization account not found' });
-        const ownsRepository = (organization.repositories || []).some(
-            repository => repository.name.toLowerCase() === repoName.toLowerCase()
-        );
-        if (!ownsRepository) return res.status(404).json({ error: 'Repository not found' });
+        if (!organizationOwnsRepository(organization, repoName)) {
+            return res.status(404).json({ error: 'Repository not found' });
+        }
 
         const pat = process.env.GITHUB_PAT;
 
