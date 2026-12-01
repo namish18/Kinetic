@@ -6,7 +6,7 @@
  */
 
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireRole } from '../middleware/auth.js';
 
 import {
     computeContributionScore
@@ -61,7 +61,7 @@ router.get(
 
 // GET /api/contribution/me
 // JWT authentication required.
-router.get('/me', authenticateToken, async (req, res) => {
+router.get('/me', authenticateToken, requireRole('contributor'), async (req, res) => {
     try {
         const username = req.user.github;
 
