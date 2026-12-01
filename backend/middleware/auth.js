@@ -4,6 +4,7 @@
  */
 
 import jwt from 'jsonwebtoken';
+import User from '../models/User.js';
 
 const ALGORITHM = 'HS256';
 const ISSUER = 'kinetic-backend';
@@ -58,4 +59,37 @@ export function authenticateToken(req, res, next) {
 
     req.user = payload;
     return next();
+}
+
+
+/**
+ * Authorize a request against the account's current database role.
+ * JWT role claims are intentionally not trusted because roles can change
+ * while a token remains valid.
+ */
+export function requireRole(...allowedRoles) {
+    if (allowedRoles.length === 0 || allowedRoles.some(role => !['contributor', 'organization'].includes(role))) {
+        throw new TypeError('requireRole needs one or more valid account roles');
+    }
+
+    return async function roleAuthorization(req, res, next) {
+        try {
+            const account = await User.findById(req.user?.id);
+            if (!account) {
+                return res.status(404).json({ error: 'User not found' });
+            }
+
+            if (!allowedRoles.includes(account.role)) {
+                return res.status(403).json({
+                    error: 'Forbidden: your account role cannot access this resource',
+                    requiredRoles: allowedRoles,
+                });
+            }
+
+            req.account = account;
+            return next();
+        } catch (error) {
+            return next(error);
+        }
+    };
 }
