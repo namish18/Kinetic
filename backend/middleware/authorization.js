@@ -36,3 +36,17 @@ export function requireRole(...allowedRoles) {
         }
     };
 }
+
+/**
+ * Repository membership is scoped to the authenticated organization document.
+ * Never authorize against a repository name supplied by the client alone.
+ */
+export function organizationOwnsRepository(organization, repositoryName) {
+    if (organization?.role !== 'organization' || !Array.isArray(organization.repositories)) {
+        return false;
+    }
+    const requested = String(repositoryName || '').toLowerCase();
+    return organization.repositories.some(repository =>
+        typeof repository.name === 'string' && repository.name.toLowerCase() === requested
+    );
+}
