@@ -1,5 +1,5 @@
 ﻿import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireRole } from '../middleware/auth.js';
 import User from '../models/User.js';
 import { proposePayout } from '../services/flowService.js';
 import { getTreasuryBalance } from '../services/flowTreasuryService.js';
@@ -58,6 +58,9 @@ router.get('/all', async (req, res) => {
         res.status(500).json({ error: 'Server error', message: error.message });
     }
 });
+
+// Every non-public /api/org route below is organization-only.
+router.use(authenticateToken, requireRole('organization'));
 
 /**
  * GET /api/org/contributors
@@ -184,6 +187,16 @@ router.post('/repositories', authenticateToken, validateAddRepository, async (re
 router.get('/repositories/:repoId/branches', authenticateToken, validateRepoIdParam('repoId'), async (req, res) => {
     try {
         const repoName = req.normalizedRepoId;
+        const organization = await User.findById(req.user.id).select('repositories');
+        const ownsRepository = (organization?.repositories || []).some(
+            repository => String(repository.name).toLowerCase() === repoName.toLowerCase()
+        );
+        // Return the same response for untracked repositories to avoid exposing
+        // whether another organization's private repository is registered.
+        if (!ownsRepository) {
+            return res.status(404).json({ error: 'Repository not found' });
+        }
+
         const pat = process.env.GITHUB_PAT;
 
         const headers = { 'Accept': 'application/vnd.github+json', 'User-Agent': 'Kinetic-App' };
