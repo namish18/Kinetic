@@ -1,6 +1,6 @@
 import express from 'express';
 import passport from 'passport';
-import { authenticateToken, issueToken } from '../middleware/auth.js';
+import { authenticateToken, issueToken, requireRole } from '../middleware/auth.js';
 import User from '../models/User.js';
 import {
     getFromIPFS,
@@ -109,7 +109,7 @@ router.get('/me', authenticateToken, async (req, res) => {
  * Contributor provides their self-generated public key and cryptographic proof of possession.
  * The server never derives, generates, or controls the contributor's private key.
  */
-router.post('/register-did', authenticateToken, validateRegisterDID, async (req, res) => {
+router.post('/register-did', authenticateToken, requireRole('contributor'), validateRegisterDID, async (req, res) => {
     try {
         const { publicKey, signature, message } = req.body;
         const user = await User.findById(req.user.id);
@@ -216,7 +216,7 @@ router.get('/did/:username', validateGithubUsernameParam('username'), async (req
  * Re-derive and return your own DID document live from the contributor-controlled public key.
  * Does not derive or touch any server private keys (DID-01).
  */
-router.get('/did-resolve/self', authenticateToken, async (req, res) => {
+router.get('/did-resolve/self', authenticateToken, requireRole('contributor'), async (req, res) => {
     try {
         const user = await User.findById(req.user.id);
         if (!user) return res.status(404).json({ error: 'User not found' });
