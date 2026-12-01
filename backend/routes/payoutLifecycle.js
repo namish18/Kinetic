@@ -1,5 +1,5 @@
 import express from "express";
-import { authenticateToken } from "../middleware/auth.js";
+import { authenticateToken, requireRole } from "../middleware/auth.js";
 import User from "../models/User.js";
 import {
     approvePayout,
@@ -14,6 +14,7 @@ import {
 } from "../services/payoutLifecycleService.js";
 
 const router = express.Router();
+router.use(authenticateToken, requireRole('organization'));
 
 async function requireOrganization(req, res) {
     const organization = await User.findById(req.user.id);
