@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import User from '../models/User.js';
-import { requireRole } from '../middleware/authorization.js';
+import { requireRole, organizationOwnsRepository } from '../middleware/authorization.js';
 
 function responseRecorder() {
     return {
@@ -71,5 +71,36 @@ describe('SEC-03 role-based authorization', () => {
         );
 
         assert.equal(forwarded, failure);
+    });
+});
+
+describe('SEC-03 organization resource isolation', () => {
+    const organizationA = {
+        role: 'organization',
+        repositories: [{ name: 'Acme/Payments' }],
+    };
+
+    it('allows an organization to access its own configured repository', () => {
+        assert.equal(organizationOwnsRepository(organizationA, 'acme/payments'), true);
+    });
+
+    it('does not allow one organization to access another organization repository', () => {
+        assert.equal(organizationOwnsRepository(organizationA, 'other-org/private-repo'), false);
+    });
+
+    it('does not grant repository ownership to contributor accounts', () => {
+        assert.equal(organizationOwnsRepository({
+            role: 'contributor',
+            repositories: [{ name: 'Acme/Payments' }],
+        }, 'Acme/Payments'), false);
+    });
+
+    it('fails closed when repository membership is missing or malformed', () => {
+        assert.equal(organizationOwnsRepository(null, 'Acme/Payments'), false);
+        assert.equal(organizationOwnsRepository({ role: 'organization' }, 'Acme/Payments'), false);
+        assert.equal(organizationOwnsRepository({
+            role: 'organization',
+            repositories: [{ name: null }],
+        }, 'Acme/Payments'), false);
     });
 });
