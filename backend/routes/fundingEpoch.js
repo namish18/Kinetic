@@ -1,6 +1,7 @@
 
 import express from 'express';
 import { authenticateToken } from '../middleware/auth.js';
+import { requireRole } from '../middleware/authorization.js';
 
 import {
     createFundingEpoch,
@@ -33,7 +34,8 @@ function handleError(res, error) {
     return res.status(status).json({ message });
 }
 
-router.use(authenticateToken);
+// Funding epochs are organization-owned resources; contributors cannot manage them.
+router.use(authenticateToken, requireRole('organization'));
 
 // Create an epoch
 router.post('/', async (req, res) => {

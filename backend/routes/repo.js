@@ -1,5 +1,6 @@
 import express from 'express';
 import { authenticateToken } from '../middleware/auth.js';
+import { requireRole, organizationOwnsRepository } from '../middleware/authorization.js';
 import User from '../models/User.js';
 import { proposePayout } from '../services/flowService.js';
 import { getTreasuryBalance } from '../services/flowTreasuryService.js';
@@ -63,7 +64,7 @@ router.get('/all', async (req, res) => {
  * GET /api/org/contributors
  * Get real contributors for the repositories of the current organization.
  */
-router.get('/contributors', authenticateToken, async (req, res) => {
+router.get('/contributors', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const { contributors, recentEvents } = await computeOrgContributors(req.user.id, process.env.GITHUB_PAT);
         res.json({ success: true, contributors, recentEvents });
@@ -76,7 +77,7 @@ router.get('/contributors', authenticateToken, async (req, res) => {
  * GET /api/org/info
  * Get current user's repositories
  */
-router.get('/info', authenticateToken, async (req, res) => {
+router.get('/info', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const user = await User.findById(req.user.id);
         res.json({ success: true, repositories: user.repositories || [] });
@@ -152,7 +153,7 @@ async function requireRepositoryAdminAccess(organization, repository, res) {
 /**
  * POST /api/org/repositories
  */
-router.post('/repositories', authenticateToken, validateAddRepository, async (req, res) => {
+router.post('/repositories', authenticateToken, requireRole('organization'), validateAddRepository, async (req, res) => {
     try {
         const repoName = req.normalizedRepo; // validated & normalized "owner/repo"
 
@@ -181,9 +182,15 @@ router.post('/repositories', authenticateToken, validateAddRepository, async (re
  * GET /api/org/repositories/:repoId/branches
  * Fetch all branches for a repository from GitHub API
  */
-router.get('/repositories/:repoId/branches', authenticateToken, validateRepoIdParam('repoId'), async (req, res) => {
+router.get('/repositories/:repoId/branches', authenticateToken, requireRole('organization'), validateRepoIdParam('repoId'), async (req, res) => {
     try {
         const repoName = req.normalizedRepoId;
+        const organization = await User.findById(req.user.id).select('repositories');
+        if (!organization) return res.status(404).json({ error: 'Organization account not found' });
+        if (!organizationOwnsRepository(organization, repoName)) {
+            return res.status(404).json({ error: 'Repository not found' });
+        }
+
         const pat = process.env.GITHUB_PAT;
 
         const headers = { 'Accept': 'application/vnd.github+json', 'User-Agent': 'Kinetic-App' };
@@ -216,7 +223,7 @@ router.get('/repositories/:repoId/branches', authenticateToken, validateRepoIdPa
 /**
  * PUT /api/org/repositories/:repoId/branches
  */
-router.put('/repositories/:repoId/branches', authenticateToken, validateRepoIdParam('repoId'), validateUpdateBranches, async (req, res) => {
+router.put('/repositories/:repoId/branches', authenticateToken, requireRole('organization'), validateRepoIdParam('repoId'), validateUpdateBranches, async (req, res) => {
     try {
         const repoName = req.normalizedRepoId;
         const { targetBranches } = req.body;
@@ -243,7 +250,7 @@ router.put('/repositories/:repoId/branches', authenticateToken, validateRepoIdPa
  * PUT /api/org/repositories/:repoId/config
  * Update multiple repo settings at once
  */
-router.put('/repositories/:repoId/config', authenticateToken, validateRepoIdParam('repoId'), validateRepoConfig, async (req, res) => {
+router.put('/repositories/:repoId/config', authenticateToken, requireRole('organization'), validateRepoIdParam('repoId'), validateRepoConfig, async (req, res) => {
     try {
         const repoName = req.normalizedRepoId;
         const { targetBranches, weights, bountyPool, reputationWeights } = req.body;
@@ -293,7 +300,7 @@ router.put('/repositories/:repoId/config', authenticateToken, validateRepoIdPara
  * Calculate proportional allocations against configured repository pools
  * and the live Flow treasury balance, then submit per-wallet proposals.
  */
-router.post('/payout/propose', authenticateToken, async (req, res) => {
+router.post('/payout/propose', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const organization = await User.findById(req.user.id);
         if (!organization) return res.status(404).json({ error: "Organization account not found" });
@@ -392,7 +399,7 @@ router.post('/payout/propose', authenticateToken, async (req, res) => {
 
 // The old endpoint name implied that it executed transfers. Keep it explicit
 // that proposals must now be created first and executed through the lifecycle API.
-router.post('/payout/execute', authenticateToken, (req, res) => {
+router.post('/payout/execute', authenticateToken, requireRole('organization'), (req, res) => {
     return res.status(400).json({
         error: "This endpoint no longer creates or executes payouts. Use POST /api/org/payout/propose to create proposals.",
     });
