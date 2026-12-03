@@ -1,5 +1,5 @@
-import FungibleToken from 0x9a0766d93b6608b7
-import FlowToken from 0x7e60df042a9c0868
+import "FungibleToken"
+import "FlowToken"
 
 access(all) contract KineticPayout {
 
@@ -111,7 +111,23 @@ access(all) contract KineticPayout {
             return self.requiredApprovals
         }
 
-        access(all) fun submitPayout(amounts: {Address: UFix64}): UInt64 {
+        access(all) fun submitPayout(
+            amounts: {Address: UFix64},
+            proposer: auth(BorrowValue) &Account
+        ): UInt64 {
+            pre {
+                self.authorizedSigners.contains(proposer.address):
+                    "Unauthorized: proposer is not an authorized treasury signer"
+                amounts.length > 0:
+                    "Payout proposal must contain at least one recipient"
+            }
+
+            for address in amounts.keys {
+                if amounts[address]! <= 0.0 {
+                    panic("Payout amounts must be greater than zero")
+                }
+            }
+
             let record = PayoutRecord(id: self.nextPayoutId, amounts: amounts)
             self.payouts[self.nextPayoutId] = record
             emit PayoutProposed(id: self.nextPayoutId, totalAmount: record.totalAmount)
@@ -120,34 +136,35 @@ access(all) contract KineticPayout {
         }
 
         access(all) fun approvePayout(
-    id: UInt64,
-    signer: auth(BorrowValue) &Account
-) {
-    let signerAddress = signer.address
+            id: UInt64,
+            signer: auth(BorrowValue) &Account
+        ) {
+            pre {
+                self.payouts[id] != nil: "Payout ID not found"
+                self.payouts[id]?.isExecuted() == false: "Already executed"
+                self.authorizedSigners.contains(signer.address): "Not an authorized signer"
+            }
 
-    pre {
-        self.payouts[id] != nil: "Payout ID not found"
-        !self.payouts[id]!.isExecuted(): "Already executed"
-        self.authorizedSigners.contains(signerAddress): "Not an authorized signer"
-    }
+            let signerAddress = signer.address
+            let record = self.payouts[id]!
 
-    let record = self.payouts[id]!
-    if !record.approvals.contains(signerAddress) {
-        record.approvals.append(signerAddress)
-        self.payouts[id] = record
-        emit PayoutApproved(id: id, signer: signerAddress)
-    }
-}
+            if !record.approvals.contains(signerAddress) {
+                record.approvals.append(signerAddress)
+                self.payouts[id] = record
+                emit PayoutApproved(id: id, signer: signerAddress)
+            }
+        }
 
         access(all) fun executePayout(id: UInt64) {
             pre {
                 self.payouts[id] != nil: "Payout ID not found"
-                !self.payouts[id]!.isExecuted(): "Already executed"
-                self.payouts[id]!.approvals.length >= self.requiredApprovals: "Not enough approvals"
-                self.vault.balance >= self.payouts[id]!.totalAmount: "Insufficient balance"
+                self.payouts[id]?.isExecuted() == false: "Already executed"
+                (self.payouts[id]?.approvals?.length ?? 0) >= self.requiredApprovals: "Not enough approvals"
+                self.vault.balance >= (self.payouts[id]?.totalAmount ?? 0.0): "Insufficient balance"
             }
-            
+
             let record = self.payouts[id]!
+
             for address in record.amounts.keys {
                 let amount = record.amounts[address]!
                 let receiver = getAccount(address).capabilities.get<&{FungibleToken.Receiver}>(/public/flowTokenReceiver)
