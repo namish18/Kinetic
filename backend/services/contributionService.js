@@ -326,6 +326,41 @@ export function calculatePRScore(metrics, weights, context = {}) {
 }
 
 /**
+ * Explains how a PR score was calculated. Read-only: it describes the result
+ * returned by calculatePRScore and never changes the calculation.
+ */
+export function explainPRScore(result, metrics = {}) {
+    const FACTORS = ['impact', 'complexity', 'quality', 'review', 'priority'];
+    if (!result || result.score === 0 || !result.details) {
+        return {
+            score: 0,
+            zeroed: true,
+            reason: result?.reason || 'Score was not calculated',
+            factors: FACTORS.map(name => ({ name, value: metrics[name] ?? null }))
+        };
+    }
+
+    const { metrics: used, weights, baseScore, repMult, spamPenalty } = result.details;
+    const factors = FACTORS.map(name => ({
+        name,
+        value: used[name],
+        weight: weights[name],
+        contribution: Number((weights[name] * used[name]).toFixed(4))
+    }));
+
+    return {
+        score: result.score,
+        zeroed: false,
+        factors,
+        baseScore: Number(baseScore.toFixed(4)),
+        reputationMultiplier: Number(repMult.toFixed(4)),
+        spamPenalty,
+        isSpamFlagged: Boolean(result.isSpamFlagged),
+        formula: 'score = baseScore * reputationMultiplier * spamPenalty'
+    };
+}
+
+/**
  * Synchronous helper for evaluating single PR payload and timestamp history
  */
 export function evaluateSinglePRScore(prData, contributorHistory = []) {
@@ -621,7 +656,8 @@ export async function computeContributionScore(username, token, options = {}) {
                 reviews: record.prData.reviews || [],
                 reviewers: record.prData.reviewers || [],
                 substantiveReviewers: record.prData.substantiveReviewers || [],
-                reviewSummary: record.prData.reviewSummary || null
+                reviewSummary: record.prData.reviewSummary || null,
+                scoreExplanation: explainPRScore(result, record.metrics)
             });
         }
 
