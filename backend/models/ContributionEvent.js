@@ -24,6 +24,17 @@ const contributionEventSchema = new mongoose.Schema({
     authorAvatar: { type: String },
 
     title: { type: String },
+
+    // Descriptive contribution classification; independent of scoring.
+    contributionType: {
+        type: String,
+        enum: ['documentation', 'tests', 'security', 'code', 'review', 'other'],
+        default: 'other'
+    },
+    contributionTypes: [{
+        type: String,
+        enum: ['documentation', 'tests', 'security', 'code', 'review', 'other']
+    }],
     url: { type: String },      // html_url
     apiUrl: { type: String },   // REST API url used to fetch details
     // PR opened (created_at), used by the velocity penalty. No default, so an
