@@ -151,22 +151,26 @@ export async function getFundingEpoch(epochId, organizationId) {
 export async function updateFundingEpoch(epochId, organizationId, updates) {
     const epoch = await getOwnedEpoch(epochId, organizationId);
 
-    if (epoch.status !== 'DRAFT') {
+    if (epoch.status !== 'DRAFT' || epoch.configurationLockedAt) {
         throw new Error('Only draft funding epochs can be modified');
     }
 
+    const changes = {};
     const allowedFields = ['name', 'description', 'startDate', 'endDate'];
 
     for (const field of allowedFields) {
         if (updates[field] !== undefined) {
-            epoch[field] = updates[field];
+            changes[field] = updates[field];
         }
     }
 
+    const nextStartDate = updates.startDate ?? epoch.startDate;
+    const nextEndDate = updates.endDate ?? epoch.endDate;
+
     if (updates.startDate !== undefined || updates.endDate !== undefined) {
-        const dates = validateDates(epoch.startDate, epoch.endDate);
-        epoch.startDate = dates.start;
-        epoch.endDate = dates.end;
+        const dates = validateDates(nextStartDate, nextEndDate);
+        changes.startDate = dates.start;
+        changes.endDate = dates.end;
     }
 
     if (updates.eligibility !== undefined) {
@@ -203,7 +207,7 @@ export async function updateFundingEpoch(epochId, organizationId, updates) {
             }
         }
 
-        epoch.eligibility = {
+        changes.eligibility = {
             ...epoch.eligibility.toObject(),
             ...eligibility
         };
@@ -217,7 +221,7 @@ export async function updateFundingEpoch(epochId, organizationId, updates) {
 
         validateWeights(weights);
 
-        epoch.configuration = {
+        changes.configuration = {
             ...epoch.configuration.toObject(),
             ...updates.configuration,
             weights,
@@ -225,17 +229,34 @@ export async function updateFundingEpoch(epochId, organizationId, updates) {
         };
     }
 
-    await epoch.save();
-    return epoch;
+    // The conditional write closes the race with activation: only one operation
+    // can transition or modify an epoch while it is still an unlocked draft.
+    const updatedEpoch = await FundingEpoch.findOneAndUpdate(
+        {
+            _id: epochId,
+            organization: organizationId,
+            status: 'DRAFT',
+            configurationLockedAt: null
+        },
+        { $set: changes },
+        { new: true, runValidators: true }
+    );
+
+    if (!updatedEpoch) {
+        throw new Error('Only draft funding epochs can be modified');
+    }
+
+    return updatedEpoch;
 }
 
 export async function activateFundingEpoch(epochId, organizationId) {
     const epoch = await getOwnedEpoch(epochId, organizationId);
 
-    if (epoch.status !== 'DRAFT') {
+    if (epoch.status !== 'DRAFT' || epoch.configurationLockedAt) {
         throw new Error('Only draft funding epochs can be activated');
     }
 
+    const lockedAt = new Date();
     const configurationSnapshot = {
         configuration: epoch.configuration.toObject(),
         eligibility: epoch.eligibility.toObject(),
@@ -243,13 +264,32 @@ export async function activateFundingEpoch(epochId, organizationId) {
         algorithmVersion: ALGORITHM_VERSION
     };
 
-    epoch.configurationSnapshot = configurationSnapshot;
-    epoch.status = 'ACTIVE';
-    epoch.activatedAt = new Date();
+    // Activation and locking are one conditional database write. A concurrent
+    // draft update either wins first and is included in the next snapshot, or
+    // loses after activation; it cannot overwrite the locked configuration.
+    const activatedEpoch = await FundingEpoch.findOneAndUpdate(
+        {
+            _id: epochId,
+            organization: organizationId,
+            status: 'DRAFT',
+            configurationLockedAt: null
+        },
+        {
+            $set: {
+                configurationSnapshot,
+                configurationLockedAt: lockedAt,
+                status: 'ACTIVE',
+                activatedAt: lockedAt
+            }
+        },
+        { new: true, runValidators: true }
+    );
 
-    await epoch.save();
+    if (!activatedEpoch) {
+        throw new Error('Only draft funding epochs can be activated');
+    }
 
-    return epoch;
+    return activatedEpoch;
 }
 
 function buildScoringPayload(event) {
@@ -283,6 +323,14 @@ export async function finalizeFundingEpoch(epochId, organizationId) {
 
     if (epoch.status !== 'ACTIVE') {
         throw new Error('Only active funding epochs can be finalized');
+    }
+
+    if (
+        !epoch.configurationLockedAt ||
+        !epoch.configurationSnapshot?.configuration?.weights ||
+        !epoch.configurationSnapshot?.eligibility
+    ) {
+        throw new Error('Funding epoch configuration must be locked before finalization');
     }
 
     if (new Date(epoch.endDate) > new Date()) {
