@@ -279,7 +279,7 @@ router.post('/keys/revoke', authenticateToken, async (req, res) => {
         } else {
             history.push({ did: currentDid, status: 'revoked', endedAt: new Date() });
         }
-        user.did = null;
+        user.did = undefined;
         user.ipfsCID = null;
         user.didDocument = null;
         user.identityKeyHistory = history;
