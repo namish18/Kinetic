@@ -8,6 +8,7 @@ import {
     detailsFromPR,
     eventFromSearchItem,
     needsDetails,
+    missingContributionType,
     syncIndex,
     toPRShape,
     upsertEvents
@@ -63,6 +64,7 @@ const rawPR = {
 
 /** In-memory stand-ins for the Mongoose models used by syncIndex. */
 function fakeModels({ cursors = [], events = [], bulkWriteError = null } = {}) {
+    events = events.map(event => ({ contributionType: 'code', contributionTypes: ['code'], ...event }));
     const calls = { eventWrites: [], cursorUpdates: [] };
     const Event = {
         async bulkWrite(ops) {
@@ -460,4 +462,15 @@ test('syncIndex: GitHub unavailable marks the result stale and keeps cursors', a
     assert.equal(calls.cursorUpdates.length, 0);
     assert.equal(requests, 1, 'no detail requests after a failed search');
     assert.equal(meta.detailRequests, 0);
+});
+
+test('needsDetails backfills contribution classification on older indexed events', () => {
+    const oldEvent = {
+        repoKey: 'nodejs/node',
+        detailsFetchedAt: new Date('2026-10-01T00:00:00Z'),
+        contributionType: undefined
+    };
+    assert.equal(missingContributionType(oldEvent), true);
+    assert.equal(needsDetails(oldEvent, new Set(['nodejs/node']), NOW), true);
+    assert.equal(needsDetails({ ...oldEvent, contributionType: 'code' }, new Set(['nodejs/node']), NOW), false);
 });
