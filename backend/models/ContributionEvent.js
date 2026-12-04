@@ -28,8 +28,7 @@ const contributionEventSchema = new mongoose.Schema({
     // Descriptive contribution classification; independent of scoring.
     contributionType: {
         type: String,
-        enum: ['documentation', 'tests', 'security', 'code', 'review', 'other'],
-        default: 'other'
+        enum: ['documentation', 'tests', 'security', 'code', 'review', 'other']
     },
     contributionTypes: [{
         type: String,
