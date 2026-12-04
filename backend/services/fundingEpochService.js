@@ -236,9 +236,10 @@ export async function updateFundingEpoch(epochId, organizationId, updates) {
             _id: epochId,
             organization: organizationId,
             status: 'DRAFT',
-            configurationLockedAt: null
+            configurationLockedAt: null,
+            __v: epoch.__v
         },
-        { $set: changes },
+        { $set: changes, $inc: { __v: 1 } },
         { new: true, runValidators: true }
     );
 
@@ -272,7 +273,8 @@ export async function activateFundingEpoch(epochId, organizationId) {
             _id: epochId,
             organization: organizationId,
             status: 'DRAFT',
-            configurationLockedAt: null
+            configurationLockedAt: null,
+            __v: epoch.__v
         },
         {
             $set: {
@@ -280,7 +282,8 @@ export async function activateFundingEpoch(epochId, organizationId) {
                 configurationLockedAt: lockedAt,
                 status: 'ACTIVE',
                 activatedAt: lockedAt
-            }
+            },
+            $inc: { __v: 1 }
         },
         { new: true, runValidators: true }
     );
