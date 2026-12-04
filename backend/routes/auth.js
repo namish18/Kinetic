@@ -134,7 +134,23 @@ router.post('/register-did', authenticateToken, validateRegisterDID, async (req,
         // Upload identity document to IPFS via Helia
         const ipfsCID = await uploadToIPFS(identityDoc);
 
-        // Update MongoDB record
+        // Prevent a new-key registration from bypassing the signed rotation flow.
+        if (user.did && user.did !== didString) {
+            return res.status(409).json({
+                success: false,
+                error: 'An active DID already exists. Use the signed key rotation endpoint.'
+            });
+        }
+        const history = user.identityKeyHistory || [];
+        if (history.some((entry) => entry.did === didString && entry.status === 'revoked')) {
+            return res.status(409).json({ success: false, error: 'A revoked DID cannot be registered again.' });
+        }
+
+        // Update MongoDB record with public-key lifecycle metadata only.
+        if (!history.some((entry) => entry.did === didString)) {
+            history.push({ did: didString, status: 'active', createdAt: new Date() });
+        }
+        user.identityKeyHistory = history;
         user.did = didString;
         user.ipfsCID = ipfsCID;
         user.didDocument = identityDoc;
