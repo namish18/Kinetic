@@ -1,21 +1,10 @@
 import React, { useState } from 'react';
 import AntiGamingBadge from './components/AntiGamingBadge';
 import OrbitingEcosystem from './components/OrbitingEcosystem';
-import { getOrCreateContributorIdentity, exportContributorKeyBackup } from './lib/identity';
+import IdentityKeyManager from './components/IdentityKeyManager';
 
 function App() {
   const [wallet, setWallet] = useState(null);
-  const [identity] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        return getOrCreateContributorIdentity('demo-contributor');
-      } catch (err) {
-        console.warn('Failed to initialize contributor identity:', err);
-        return null;
-      }
-    }
-    return null;
-  });
   
   // Sample timestamps submitted within 4 mins to test velocity penalty UI
   const samplePRTimestamps = [
@@ -33,6 +22,7 @@ function App() {
       boxSizing: 'border-box'
     }}>
       <div style={{ maxWidth: '1100px', margin: '0 auto' }}>
+        <IdentityKeyManager username="demo-contributor" token={typeof window !== 'undefined' ? (localStorage.getItem('token') || sessionStorage.getItem('token') || '') : ''} />
         
         {/* TOP HEADER */}
         <header style={{
@@ -163,31 +153,14 @@ function App() {
                 Self-Sovereign did:key
               </div>
               <p style={{ fontSize: '0.75rem', color: '#9ca3af', marginTop: '8px', fontFamily: 'monospace', wordBreak: 'break-all', background: 'rgba(255, 255, 255, 0.03)', padding: '8px', borderRadius: '6px' }}>
-                {identity?.did || 'Generating contributor keypair...'}
+                Unlock the secure key vault above to view your DID.
               </p>
               <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '6px' }}>
                 Custody: <span style={{ color: '#00f2fe' }}>Contributor Client (Browser)</span>
               </div>
             </div>
 
-            <button
-              onClick={() => exportContributorKeyBackup('demo-contributor')}
-              style={{
-                marginTop: '16px',
-                background: 'rgba(0, 242, 254, 0.1)',
-                border: '1px solid rgba(0, 242, 254, 0.3)',
-                color: '#00f2fe',
-                padding: '8px 12px',
-                borderRadius: '6px',
-                fontSize: '0.75rem',
-                fontWeight: '600',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease',
-                width: 'fit-content'
-              }}
-            >
-              Export Private Key Backup ↓
-            </button>
+
           </div>
         </div>
 
