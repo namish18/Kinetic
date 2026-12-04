@@ -19,6 +19,7 @@ describe('FLOW-08: Funding Epoch Models', () => {
                 'eligibility',
                 'configuration',
                 'configurationSnapshot',
+                'configurationLockedAt',
                 'activatedAt',
                 'finalizedAt',
                 'finalizationSnapshot',
@@ -38,6 +39,22 @@ describe('FLOW-08: Funding Epoch Models', () => {
             });
 
             assert.equal(epoch.status, 'DRAFT');
+        });
+
+        it('defaults the configuration lock timestamp to null', () => {
+            const epoch = new FundingEpoch({
+                organization: '507f1f77bcf86cd799439011',
+                createdBy: '507f1f77bcf86cd799439012',
+                name: 'Test Funding',
+                startDate: new Date('2026-01-01'),
+                endDate: new Date('2026-12-31')
+            });
+
+            assert.equal(epoch.configurationLockedAt, null);
+
+            const lockedAt = new Date('2026-01-02T12:00:00.000Z');
+            epoch.configurationLockedAt = lockedAt;
+            assert.equal(epoch.configurationLockedAt.toISOString(), lockedAt.toISOString());
         });
 
         it('rejects invalid lifecycle statuses', () => {
