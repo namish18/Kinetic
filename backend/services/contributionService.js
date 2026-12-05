@@ -6,6 +6,9 @@
  */
 
 import User from '../models/User.js';
+ feature/ecosystem-impact-scoring
+import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
+
 import { calculateSpamPenalty } from './kineticMechanisms.js';
 import AlgorithmVersion from '../models/AlgorithmVersion.js';
 import ContributionScore from '../models/ContributionScore.js';
@@ -50,6 +53,7 @@ import {
     repoFullNameFromUrl
 } from './githubSearch.js';
 import { isProofVerified, refreshProofOfBuild, summarizeProof } from './proofOfBuild.js';
+ main
 
 const MAX_LINES = 10000;
 const REPUTATION_INFLUENCE_LAMBDA = 0.5;
