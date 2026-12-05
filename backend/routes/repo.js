@@ -5,6 +5,7 @@ import Payout from '../models/Payout.js';
 import { proposePayout } from '../services/flowService.js';
 import { reassessContributionScores } from './revertDetector.js';
 import { computeOrgContributors } from '../services/contributionService.js';
+import { calculateEvidenceQualityScore } from './qualityEvaluator.js';
 import {
     createFundingPool,
     depositToPool,
@@ -38,7 +39,22 @@ const totalScore = reassessedPRs.reduce(
     (sum, pr) => sum + (pr.adjustedScore ?? pr.score ?? 0),
     0
 );
+// Replace default quality score and hardcoded merge bonus with evidence-based evaluation
+const qualityEvaluation = calculateEvidenceQualityScore({
+    checks: pr.checks,
+    ciStatus: pr.ciStatus,
+    files: pr.files,
+    coverageDelta: pr.coverageDelta,
+    reviews: pr.reviews,
+    reviewComments: pr.reviewComments,
+    lintPassed: pr.lintPassed,
+    patch: pr.patch,
+    postMergeBugs: pr.postMergeBugs,
+    linkedHotfixes: pr.linkedHotfixes,
+    wasReverted: pr.wasReverted
+});
 
+const qualityScore = qualityEvaluation.qualityScore;
 /**
  * GET /api/org/all
  * Public endpoint to get all repositories across the platform.
