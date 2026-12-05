@@ -21,6 +21,7 @@
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pinCID, retrieveFromGateways } from './ipfsPersistenceService.js';
 import nacl from 'tweetnacl';
 import { base58btc } from 'multiformats/bases/base58';
 import { createHelia } from 'helia';
@@ -274,6 +275,15 @@ async function uploadToIPFS(identityDocument) {
         const cid = await j.add(identityDocument);
         const cidStr = cid.toString();
 
+        try {
+            const pinResult = await pinCID(cidStr);
+            if (pinResult.status === 'failed') {
+                console.warn('Remote IPFS pinning provider reported a failed pin.');
+            }
+        } catch {
+            console.warn('Remote IPFS pinning could not be completed; local storage is retained.');
+        }
+
         console.log(`✅ Stored on IPFS (Helia):`);
         console.log(`   CID:     ${cidStr}`);
         console.log(`   Gateway: https://ipfs.io/ipfs/${cidStr}`);
@@ -305,21 +315,8 @@ async function getFromIPFS(cidStr) {
         if (obj) return obj;
     } catch { /* not in local store */ }
 
-    // 2. Public Protocol Labs IPFS gateways
-    for (const url of [
-        `https://ipfs.io/ipfs/${cidStr}`,
-        `https://dweb.link/ipfs/${cidStr}`,
-    ]) {
-        try {
-            const res = await fetch(url, {
-                signal: AbortSignal.timeout(8_000),
-                headers: { Accept: 'application/json' },
-            });
-            if (res.ok) return await res.json();
-        } catch { /* try next */ }
-    }
-
-    return null;
+    // 2. Public gateways provide retrieval when this node lacks the blocks.
+    return retrieveFromGateways(cidStr);
 }
 
 /**
