@@ -1,4 +1,5 @@
 import Test
+import KineticPayout from "KineticPayout"
 
 access(all) let admin = Test.serviceAccount()
 access(all) let nonAdmin = Test.createAccount()
@@ -24,6 +25,23 @@ access(all) fun currentThreshold(): Int {
     let result = Test.executeScript(script, [admin.address])
     Test.expect(result, Test.beSucceeded())
     return result.returnValue! as! Int
+}
+
+access(all) fun currentTreasurySummary(): KineticPayout.TreasurySummary {
+    let script = "import KineticPayout from \"KineticPayout\"\naccess(all) fun main(accountAddress: Address): KineticPayout.TreasurySummary {\n    let treasury = getAccount(accountAddress).capabilities.get<&{KineticPayout.OrgTreasuryPublic}>(/public/OrgTreasuryPublic).borrow() ?? panic(\"Treasury capability not found\")\n    return treasury.getTreasurySummary()\n}"
+    let result = Test.executeScript(script, [admin.address])
+    Test.expect(result, Test.beSucceeded())
+    return result.returnValue! as! KineticPayout.TreasurySummary
+}
+
+access(all) fun testTreasurySummaryStartsAtZero() {
+    let summary = currentTreasurySummary()
+    Test.assertEqual(0.0, summary.totalDeposited)
+    Test.assertEqual(0.0, summary.totalReserved)
+    Test.assertEqual(0.0, summary.totalPaidOut)
+    Test.assertEqual(0.0, summary.vaultBalance)
+    Test.assertEqual(0.0, summary.availableBalance)
+    Test.assertEqual(UInt64(0), summary.payoutCount)
 }
 
 access(all) fun testAdministratorCanAddAuthorizedSigner() {
@@ -79,7 +97,7 @@ access(all) fun testNonAdministratorCannotChangeRequiredApprovals() {
 }
 
 
-access(all) fun testAuthorizedSignerCanSubmitPayout() {
+access(all) fun testAuthorizedSignerCannotOvercommitTreasury() {
     let tx = Test.Transaction(
         code: "            import KineticPayout from \"KineticPayout\"\n            transaction(recipient: Address) {\n                prepare(proposer: auth(BorrowValue) &Account) {\n                    let treasury = proposer.storage.borrow<&KineticPayout.OrgTreasury>(from: /storage/OrgTreasury) ?? panic(\"Treasury not found\")\n                    let payouts: {Address: UFix64} = { recipient: 1.0 }\n                    treasury.submitPayout(amounts: payouts, proposer: proposer)\n                }\n            }",
         authorizers: [admin.address],
@@ -87,7 +105,8 @@ access(all) fun testAuthorizedSignerCanSubmitPayout() {
         arguments: [nonAdmin.address]
     )
     let result = Test.executeTransaction(tx)
-    Test.expect(result, Test.beSucceeded())
+    Test.expect(result, Test.beFailed())
+    Test.assertEqual(0.0, currentTreasurySummary().totalReserved)
 }
 
 access(all) fun testUnauthorizedAccountCannotSubmitPayout() {
