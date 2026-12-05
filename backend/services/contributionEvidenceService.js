@@ -193,7 +193,7 @@ export async function createContributionEvidence(
  *
  * algorithmRegistry format:
  * {
- *   'msts-v2.0.0': (scoringInputs, configurationSnapshot) => number
+ *   'msts-v2.0.0' / 'msts-v2.1.0': (scoringInputs, configurationSnapshot) => number
  * }
  */
 export async function verifyContributionScore({

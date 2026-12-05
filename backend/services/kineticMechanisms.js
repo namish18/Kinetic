@@ -1,9 +1,16 @@
 /**
+ feature/duplicate-pr-detection
+ * Kinetic Core Mechanisms
+ * Implements: Proof-of-Build (CI/CD Verification), Contribution Signal Evaluation & Quadratic Funding
+
  * Kinetic Core Mechanisms 
  * Implements: Proof-of-Build (CI/CD Verification), Quadratic Funding, & Spam Penalty
+ main
  */
 
 import { computeContributionScore } from './contributionService.js';
+import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
+import { calculateEcosystemImpactScore } from './impactEvaluator.js';
 
 // ─────────────────────────────────────────────────────────────
 // Mechanism 1: Proof-of-Build (CI/CD Verification)
@@ -11,6 +18,12 @@ import { computeContributionScore } from './contributionService.js';
 // ─────────────────────────────────────────────────────────────
 
 /**
+ feature/duplicate-pr-detection
+ * Verifies a GitHub Actions run to ensure the code actually executes
+ * in a real CI environment, proving it's not a spam repository.
+ *
+ * @param {string} ownerRepo - Format: "username/repo"
+
  * Finds the expected commit a CI run ran on. Expected SHAs may be abbreviated
  * (7-40 hex chars) and match as a prefix of the run's full head SHA.
  *
@@ -41,6 +54,7 @@ export function matchRunCommit(runHeadSha, expectedShas = []) {
  * tied to a commit.
  *
  * @param {string} ownerRepo - Format: "owner/repo"
+ main
  * @param {string|number} runId - The GitHub Actions run ID
  * @param {string} token - GitHub PAT
  * @param {{ expectedShas?: { sha: string, kind: string }[] }} [options]
@@ -137,9 +151,49 @@ export function calculateSpamPenalty(prTimestamps = []) {
     return Number(penalty.toFixed(4));
 }
 
+/**
+ * Evaluates substantive review and ecosystem impact signals for a PR payload.
+ *
+ * @param {Object} pr - Pull request payload with reviews, reviewComments, and ecosystem metadata
+ * @returns {Object} Evaluated reviewScore and impactScore
+ */
+export function evaluatePrMechanismSignals(pr = {}) {
+    const reviewEvaluation = calculateSubstantiveReviewScore({
+        reviews: pr.reviews,
+        reviewComments: pr.reviewComments
+    });
+
+    const impactEvaluation = calculateEcosystemImpactScore({
+        dependentReposCount: pr.dependentReposCount,
+        downstreamReferences: pr.downstreamReferences,
+        forkCount: pr.forkCount,
+        internalConsumers: pr.internalConsumers,
+        externalConsumers: pr.externalConsumers,
+        exportedSymbolsChanged: pr.exportedSymbolsChanged,
+        affectedProjectsCount: pr.affectedProjectsCount,
+        touchesPublicApi: pr.touchesPublicApi,
+        files: pr.files,
+        patch: pr.patch,
+        changedFiles: pr.changedFiles,
+        commitsCount: pr.commitsCount
+    });
+
+    return {
+        reviewScore: reviewEvaluation.reviewScore,
+        reviewBreakdown: reviewEvaluation.breakdown,
+        impactScore: impactEvaluation.impactScore,
+        impactBreakdown: impactEvaluation.breakdown
+    };
+}
+
 // ─────────────────────────────────────────────────────────────
+ feature/duplicate-pr-detection
+// Mechanism 2: Dependency-Weighted Quadratic Funding (DWQF)
+// Distributes funds based on the number of contributors, but
+
 // Mechanism 3: Dependency-Weighted Quadratic Funding (DWQF)
 // Distributes funds based on the number of contributors, but 
+ main
 // weighs their votes using their MSTS score (impact) instead of money
 // ─────────────────────────────────────────────────────────────
 
@@ -147,7 +201,7 @@ export function calculateSpamPenalty(prTimestamps = []) {
  * Calculates Quadratic Funding distribution for a set of projects.
  * Standard QF: Funding = (Sum of square roots of contributions)^2
  * Kinetic QF: Contribution = User MSTS Score (Impact) instead of Capital
- * 
+ *
  * @param {number} totalPool - The total funding pool (e.g., $10,000)
  * @param {Array} projects - Array of projects with their voter details
  * @returns {Array} Projects mapped with their allocated funds

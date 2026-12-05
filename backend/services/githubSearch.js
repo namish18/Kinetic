@@ -426,3 +426,84 @@ export async function fetchPRReviewsBatch(prUrls, headers, options = {}) {
 
     return { results, ...state };
 }
+
+
+/**
+ * Fetches changed-file metadata and source snapshots for PR complexity analysis.
+ * The GitHub files endpoint supplies patches; raw snapshots give the AST parser
+ * complete files rather than trying to parse incomplete unified-diff hunks.
+ */
+export async function fetchPRFilesBatch(prs, headers, options = {}) {
+    const concurrency = options.concurrency || 3;
+    const maxSourceFiles = options.maxSourceFiles || 30;
+    const state = { requests: 0, errors: 0, rateLimited: false, resetAt: null };
+
+    const results = await mapWithConcurrency(prs || [], concurrency, async pr => {
+        const prUrl = pr?.url;
+        if (!prUrl) return { files: [], error: 'Missing pull request URL' };
+
+        const files = [];
+        let nextFilesUrl = `${prUrl}/files?per_page=100`;
+        while (nextFilesUrl) {
+            let response;
+            try {
+                state.requests++;
+                response = await fetch(nextFilesUrl, { headers });
+            } catch (error) {
+                state.errors++;
+                return { files, error: error.message || 'Could not fetch changed files' };
+            }
+
+            if (!response.ok) {
+                if (isRateLimited(response)) {
+                    state.rateLimited = true;
+                    state.resetAt = rateLimitResetAt(response);
+                } else {
+                    state.errors++;
+                }
+                return { files, error: await githubErrorMessage(response) };
+            }
+
+            let page;
+            try {
+                page = await response.json();
+            } catch {
+                state.errors++;
+                return { files, error: 'GitHub returned invalid changed-file data' };
+            }
+            if (!Array.isArray(page)) {
+                state.errors++;
+                return { files, error: 'GitHub changed-file response was not an array' };
+            }
+            files.push(...page);
+            nextFilesUrl = nextLink(response);
+        }
+
+        const repoMatch = prUrl.match(/api\.github\.com\/repos\/([^/]+\/[^/]+)\/pulls\//);
+        const repoName = pr.head?.repo?.full_name || repoMatch?.[1];
+        const sha = pr.head?.sha;
+        const sourceTargets = files.filter(file =>
+            file.filename && !['removed'].includes(file.status) &&
+            /\.(?:js|mjs|cjs)$/i.test(file.filename)
+        ).slice(0, maxSourceFiles);
+
+        await mapWithConcurrency(sourceTargets, 6, async file => {
+            if (!repoName || !sha) return;
+            try {
+                state.requests++;
+                const rawUrl = `https://raw.githubusercontent.com/${repoName}/${sha}/${file.filename.split('/').map(encodeURIComponent).join('/')}`;
+                const rawResponse = await fetch(rawUrl, { headers });
+                if (rawResponse.ok) {
+                    const source = await rawResponse.text();
+                    if (source.length <= 1_000_000) file.source = source;
+                }
+            } catch {
+                // The patch remains available as a conservative fallback.
+            }
+        });
+
+        return { files, error: null };
+    });
+
+    return { results, ...state };
+}

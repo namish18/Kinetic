@@ -80,7 +80,9 @@ const contributionEventSchema = new mongoose.Schema({
         comments: { type: Number },
         reviewComments: { type: Number },
         merged: { type: Boolean },
-        labels: [{ type: String }]
+        labels: [{ type: String }],
+        // Structural, dependency, AST and architectural evidence used by MSTS complexity.
+        complexityAnalysis: { type: mongoose.Schema.Types.Mixed }
     },
 
     // Latest CI verdict for this PR's own commits. No default, so an event that
