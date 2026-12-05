@@ -207,7 +207,7 @@ export async function getContributorReputation(username, token, customWeights = 
 //  Algorithm Versioning
 // ─────────────────────────────────────────────────────────────
 
-export const ALGORITHM_VERSION = 'msts-v2.0.0';
+export const ALGORITHM_VERSION = 'msts-v2.1.0';
 export const ALGORITHM_NAME = 'MSTS Contribution Scoring';
 
 /**
@@ -216,6 +216,11 @@ export const ALGORITHM_NAME = 'MSTS Contribution Scoring';
 export function getAlgorithmConfiguration() {
     return {
         maxLines: MAX_LINES,
+        complexityModel: {
+            version: 'structural-v1',
+            weights: { loc: 0.10, ast: 0.35, dependencies: 0.20, architecture: 0.20, structural: 0.15 },
+            legacyFallback: 'loc-20-files-50-commits-30'
+        },
         reputationInfluenceLambda: REPUTATION_INFLUENCE_LAMBDA,
         reputationMax: 500,
         reputationMultiplierCap: 1.5,
@@ -251,9 +256,17 @@ export async function ensureAlgorithmVersion() {
  * Derives normalized inputs for the algorithm from a GitHub PR object
  */
 export function extractPRMetrics(pr) {
-    // 1. Complexity (log-scaled lines)
+    // 1. Complexity: prefer indexed structural analysis; retain the legacy
+    // LOC fallback for historical records and callers without file evidence.
     const linesChanged = (pr.additions || 0) + (pr.deletions || 0);
-    const complexity = Math.min(1.0, Math.log(linesChanged + 1) / Math.log(MAX_LINES + 1));
+    const locSignal = Math.min(1.0, Math.log(linesChanged + 1) / Math.log(MAX_LINES + 1));
+    const fileSignal = Math.min(1.0, Math.log((pr.changed_files || 0) + 1) / Math.log(51));
+    const commitSignal = Math.min(1.0, Math.log((pr.commits || 0) + 1) / Math.log(21));
+    // Metadata fallback for older indexed PRs: LOC contributes only 20%.
+    const legacyComplexity = (0.20 * locSignal) + (0.50 * fileSignal) + (0.30 * commitSignal);
+    const complexity = Number.isFinite(pr.complexityAnalysis?.complexity)
+        ? Math.max(0, Math.min(1, pr.complexityAnalysis.complexity))
+        : legacyComplexity;
 
     // 2. Impact (proxied by changed files and commits)
     const impactRaw = ((pr.changed_files || 0) * 2 + (pr.commits || 0)) / 50;
@@ -275,7 +288,7 @@ export function extractPRMetrics(pr) {
     );
     const priority = hasPriorityLabel ? 1.0 : 0.4;
 
-    return { impact, complexity, quality, review, priority };
+    return { impact, complexity, complexityEvidence: pr.complexityAnalysis || null, quality, review, priority };
 }
 
 /**
@@ -336,7 +349,8 @@ export function explainPRScore(result, metrics = {}) {
             score: 0,
             zeroed: true,
             reason: result?.reason || 'Score was not calculated',
-            factors: FACTORS.map(name => ({ name, value: metrics[name] ?? null }))
+            factors: FACTORS.map(name => ({ name, value: metrics[name] ?? null })),
+            complexityBreakdown: metrics.complexityEvidence?.signals || null
         };
     }
 
@@ -356,7 +370,8 @@ export function explainPRScore(result, metrics = {}) {
         reputationMultiplier: Number(repMult.toFixed(4)),
         spamPenalty,
         isSpamFlagged: Boolean(result.isSpamFlagged),
-        formula: 'score = baseScore * reputationMultiplier * spamPenalty'
+        formula: 'score = baseScore * reputationMultiplier * spamPenalty',
+        complexityBreakdown: used.complexityEvidence?.signals || null
     };
 }
 

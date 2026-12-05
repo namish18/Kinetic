@@ -236,6 +236,7 @@ test('syncIndex: backfills createdAt for PRs indexed before it was stored', asyn
     });
     globalThis.fetch = async (url) => {
         if (String(url).includes('/search/issues')) return jsonResponse({ total_count: 0, items: [] });
+        if (String(url).includes('/files?')) return jsonResponse([]);
         return jsonResponse(rawPR);
     };
 
@@ -247,7 +248,7 @@ test('syncIndex: backfills createdAt for PRs indexed before it was stored', asyn
         Event, SyncState, now: NOW
     });
 
-    assert.equal(meta.detailRequests, 1);
+    assert.equal(meta.detailRequests, 2);
     const detailWrite = calls.eventWrites.find(ops => !ops[0].updateOne.upsert);
     assert.equal(detailWrite[0].updateOne.update.$set.createdAt.toISOString(), '2026-10-30T09:00:00.000Z');
 });
@@ -275,8 +276,8 @@ test('syncIndex: backfills merge attribution for an index created before it exis
         Event, SyncState, now: NOW
     });
 
-    assert.equal(meta.detailRequests, 1);
-    assert.equal(meta.githubRequests, 2);
+    assert.equal(meta.detailRequests, 2);
+    assert.equal(meta.githubRequests, 3);
     assert.ok(urls.includes('https://api.github.com/repos/nodejs/node/pulls/7'));
     const detailWrite = calls.eventWrites.find(ops => !ops[0].updateOne.upsert);
     assert.deepEqual(detailWrite[0].updateOne.update.$set.mergedBy, { login: 'bob', id: 2 });
@@ -324,6 +325,7 @@ test('syncIndex: clean first sync advances the cursor with $max and fetches deta
     globalThis.fetch = async (url) => {
         requested.push(url);
         if (url.includes('/search/')) return jsonResponse({ total_count: 1, items: [searchItem(7)] });
+        if (url.includes('/files?')) return jsonResponse([]);
         return jsonResponse(rawPR);
     };
 
@@ -336,7 +338,7 @@ test('syncIndex: clean first sync advances the cursor with $max and fetches deta
     });
 
     assert.match(decodeURIComponent(requested[0]), /author:alice is:pr is:merged updated:>2024-01-01/);
-    assert.equal(meta.githubRequests, 2);
+    assert.equal(meta.githubRequests, 3);
     assert.equal(meta.newEvents, 1);
     assert.equal(meta.stale, false);
     assert.deepEqual(meta.cursorsAdvanced, ['author:alice']);
