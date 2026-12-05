@@ -1,36 +1,8 @@
 import express from 'express';
- feature/organization-funding-pool-model
-import jwt from 'jsonwebtoken';
-
 import { authenticateToken } from '../middleware/auth.js';
 import { requireRole, organizationOwnsRepository } from '../middleware/authorization.js';
- main
 import User from '../models/User.js';
-import Payout from '../models/Payout.js';
 import { proposePayout } from '../services/flowService.js';
- feature/organization-funding-pool-model
-import { computeOrgContributors } from '../services/contributionService.js';
-import {
-    createFundingPool,
-    depositToPool,
-    updatePoolStatus,
-    getOrgPools,
-    reservePoolFunds,
-    settlePoolReservation
-} from '../services/fundingPoolService.js';
- feature/multi-repo-indexing
-import {
-    indexOrganizationRepositories,
-    getOrgIndexedContributions
-} from '../services/multiRepoIndexer.js';
-const router = express.Router();
-
-function authenticateToken(req, res, next) {
-    const auth = req.headers['authorization'];
-    const token = auth && auth.split(' ')[1];
-    if (!token) return res.status(401).json({ error: 'Access token required' });
-
-
 import { getTreasuryBalance } from '../services/flowTreasuryService.js';
 import {
     calculatePayoutAllocations,
@@ -49,8 +21,6 @@ import {
     mergeScoringWeights,
     validateScoringWeights
 } from '../config/scoringWeights.js';
- main
- main
 
 import {
     validateAddRepository,
@@ -61,17 +31,18 @@ import {
     normalizeRepoName
 } from '../middleware/validate.js';
 
- feature/organization-funding-pool-model
-    try {
-        req.user = jwt.verify(token, process.env.JWT_SECRET);
-        next();
-    } catch {
-        res.status(403).json({ error: 'Invalid or expired token' });
-    }
-}
+import {
+    createFundingPool,
+    depositToPool,
+    updatePoolStatus,
+    getOrgPools
+} from '../services/fundingPoolService.js';
+import {
+    indexOrganizationRepositories,
+    getOrgIndexedContributions
+} from '../services/multiRepoIndexer.js';
 
 const router = express.Router();
- main
 
 /**
  * GET /api/org/all
@@ -130,17 +101,6 @@ router.get('/info', authenticateToken, requireRole('organization'), async (req, 
  * Load the authenticated organization together with its private, encrypted
  * GitHub OAuth token. Contributors must not register or configure repositories.
  */
- feature/organization-funding-pool-model
-function normalizeRepoName(input) {
-    let cleaned = input.trim();
-    cleaned = cleaned.replace(/^https?:\/\//i, '');   // remove https:// or http://
-    cleaned = cleaned.replace(/^github\.com\//i, ''); // remove github.com/
-    cleaned = cleaned.replace(/\.git$/i, '');          // remove trailing .git
-    cleaned = cleaned.replace(/\/+$/, '');             // remove trailing slashes
-    const parts = cleaned.split('/').filter(Boolean);
-    if (parts.length < 2) return cleaned; // can't normalize, return as-is
-    return `${parts[0]}/${parts[1]}`;
-
 async function loadOrganizationForRepositoryWrite(req, res) {
     const organization = await User.findById(req.user.id).select("+githubAccessTokenEncrypted");
     if (!organization) {
@@ -199,7 +159,6 @@ async function requireRepositoryAdminAccess(organization, repository, res) {
     }
 
     return true;
- main
 }
 
 /**
@@ -236,9 +195,6 @@ router.post('/repositories', authenticateToken, requireRole('organization'), val
  */
 router.get('/repositories/:repoId/branches', authenticateToken, requireRole('organization'), validateRepoIdParam('repoId'), async (req, res) => {
     try {
- feature/organization-funding-pool-model
-        const repoName = normalizeRepoName(decodeURIComponent(req.params.repoId));
-
         const repoName = req.normalizedRepoId;
         const organization = await User.findById(req.user.id).select('repositories');
         if (!organization) return res.status(404).json({ error: 'Organization account not found' });
@@ -246,7 +202,6 @@ router.get('/repositories/:repoId/branches', authenticateToken, requireRole('org
             return res.status(404).json({ error: 'Repository not found' });
         }
 
- main
         const pat = process.env.GITHUB_PAT;
 
         const headers = { 'Accept': 'application/vnd.github+json', 'User-Agent': 'Kinetic-App' };
@@ -279,11 +234,7 @@ router.get('/repositories/:repoId/branches', authenticateToken, requireRole('org
 /**
  * PUT /api/org/repositories/:repoId/branches
  */
- feature/organization-funding-pool-model
-router.put('/repositories/:repoId/branches', authenticateToken, async (req, res) => {
-
 router.put('/repositories/:repoId/branches', authenticateToken, requireRole('organization'), validateRepoIdParam('repoId'), validateUpdateBranches, async (req, res) => {
- main
     try {
         const repoName = req.normalizedRepoId;
         const { targetBranches } = req.body;
@@ -296,13 +247,9 @@ router.put('/repositories/:repoId/branches', authenticateToken, requireRole('org
         const repo = user.repositories.find(r => r.name.toLowerCase() === repoName.toLowerCase());
         if (!repo) return res.status(404).json({ error: 'Repository not found' });
 
- feature/organization-funding-pool-model
-        repo.targetBranches = targetBranches;
-
         if (!(await requireRepositoryAdminAccess(user, repoName, res))) return;
 
         repo.targetBranches = [...new Set(targetBranches.map(branch => branch.trim()))];
- main
         await user.save();
         res.json({ success: true, repositories: user.repositories });
     } catch (error) {
@@ -359,21 +306,14 @@ router.put('/repositories/:repoId/config', authenticateToken, requireRole('organ
     }
 });
 
- feature/organization-funding-pool-model
-// ============================================================================
-// ORGANIZATION FUNDING POOL MANAGEMENT ROUTES
-// ============================================================================
-
 /**
- * POST /api/org/pools
- * Create a new organization funding pool
+ * POST /api/org/payout/propose
+ * Calculate proportional allocations against configured repository pools
+ * and the live Flow treasury balance, then submit per-wallet proposals.
  */
-router.post('/pools', authenticateToken, async (req, res) => {
+// Organization funding pool management
+router.post('/pools', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
-        if (req.user.role && req.user.role !== 'organization') {
-            return res.status(403).json({ error: 'Only organization administrators can create funding pools.' });
-        }
-
         const { name, description, assetType } = req.body;
         const pool = await createFundingPool({
             orgId: req.user.id,
@@ -382,23 +322,14 @@ router.post('/pools', authenticateToken, async (req, res) => {
             assetType,
             createdBy: req.user.id
         });
-
         res.status(201).json({ success: true, pool });
     } catch (error) {
         res.status(400).json({ error: error.message });
     }
 });
 
-/**
- * POST /api/org/pools/:poolId/deposit
- * Deposit funds into an organization funding pool
- */
-router.post('/pools/:poolId/deposit', authenticateToken, async (req, res) => {
+router.post('/pools/:poolId/deposit', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
-        if (req.user.role && req.user.role !== 'organization') {
-            return res.status(403).json({ error: 'Only organization administrators can deposit funds.' });
-        }
-
         const { amount, txHash } = req.body;
         const pool = await depositToPool({
             poolId: req.params.poolId,
@@ -407,18 +338,13 @@ router.post('/pools/:poolId/deposit', authenticateToken, async (req, res) => {
             txHash,
             actorId: req.user.id
         });
-
         res.json({ success: true, pool });
     } catch (error) {
         res.status(400).json({ error: error.message });
     }
 });
 
-/**
- * GET /api/org/pools
- * List all funding pools and aggregated treasury balances for the organization
- */
-router.get('/pools', authenticateToken, async (req, res) => {
+router.get('/pools', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const data = await getOrgPools(req.user.id);
         res.json({ success: true, ...data });
@@ -427,16 +353,8 @@ router.get('/pools', authenticateToken, async (req, res) => {
     }
 });
 
-/**
- * PATCH /api/org/pools/:poolId
- * Update funding pool lifecycle status (active | paused | closed)
- */
-router.patch('/pools/:poolId', authenticateToken, async (req, res) => {
+router.patch('/pools/:poolId', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
-        if (req.user.role && req.user.role !== 'organization') {
-            return res.status(403).json({ error: 'Unauthorized: Only organization administrators can manage pools.' });
-        }
-
         const { status } = req.body;
         const pool = await updatePoolStatus({
             poolId: req.params.poolId,
@@ -444,17 +362,14 @@ router.patch('/pools/:poolId', authenticateToken, async (req, res) => {
             status,
             actorId: req.user.id
         });
-
         res.json({ success: true, pool });
     } catch (error) {
         res.status(400).json({ error: error.message });
     }
 });
-/**
- * POST /api/org/repositories/index
- * Trigger centralized multi-repository contribution indexing across all registered repos
- */
-router.post('/repositories/index', authenticateToken, async (req, res) => {
+
+// Multi-repository contribution indexing
+router.post('/repositories/index', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const summary = await indexOrganizationRepositories(req.user.id, process.env.GITHUB_PAT);
         res.json({ success: true, summary });
@@ -463,11 +378,7 @@ router.post('/repositories/index', authenticateToken, async (req, res) => {
     }
 });
 
-/**
- * GET /api/org/contributions/indexed
- * Fetch indexed contributions across all registered repositories (supports ?repoId= & ?contributor=)
- */
-router.get('/contributions/indexed', authenticateToken, async (req, res) => {
+router.get('/contributions/indexed', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const { repoId, contributor } = req.query;
         const contributions = await getOrgIndexedContributions(req.user.id, {
@@ -479,141 +390,9 @@ router.get('/contributions/indexed', authenticateToken, async (req, res) => {
         res.status(500).json({ error: 'Server error', message: error.message });
     }
 });
-// ============================================================================
-// PAYOUT EXECUTION ROUTE (IDEMPOTENT + FUNDING POOL BACKED)
-// ============================================================================
 
-/**
- * POST /api/org/payout/execute
- * Propose payouts on Flow blockchain with idempotency guard and funding pool accounting
-
-/**
- * POST /api/org/payout/propose
- * Calculate proportional allocations against configured repository pools
- * and the live Flow treasury balance, then submit per-wallet proposals.
- main
- */
 router.post('/payout/propose', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
- feature/organization-funding-pool-model
-        const { epochId = 'epoch-default', poolId } = req.body;
-        const { contributors } = await computeOrgContributors(req.user.id, process.env.GITHUB_PAT);
-
-        if (!contributors || contributors.length === 0) {
-            return res.status(400).json({ error: 'No contributors found to payout.' });
-        }
-
-        const results = [];
-
-        for (const c of contributors) {
-            const amount = c.totalScore * 5; // 5 FLOW per pt
-            if (amount <= 0) continue;
-
-            const contributionId = `${c.username}_${c.prId || c.totalScore}`;
-
-            // 1. Idempotency check
-            const existingPayout = await Payout.findOne({
-                contributionId,
-                epochId,
-                status: { $in: ['success', 'pending_wallet'] }
-            });
-
-            if (existingPayout) {
-                console.log(`Repo Payout: Idempotency triggered for ${c.username} (${contributionId}) in epoch ${epochId}`);
-                results.push({
-                    username: c.username,
-                    amount: existingPayout.amount,
-                    status: 'already_processed',
-                    message: 'Payout already processed for this contribution and epoch.',
-                    txResult: existingPayout.txResult
-                });
-                continue;
-            }
-
-            const userDoc = await User.findOne({ github: c.username });
-
-            // 2. Check linked wallet
-            if (!userDoc?.wallet) {
-                console.log(`Repo Payout: Contributor ${c.username} has no linked wallet. Setting status to pending.`);
-                await Payout.create({
-                    contributionId,
-                    epochId,
-                    username: c.username,
-                    wallet: 'unlinked',
-                    amount,
-                    status: 'pending_wallet'
-                });
-                results.push({
-                    username: c.username,
-                    amount,
-                    status: 'pending_wallet',
-                    message: 'Contributor wallet is not linked. Payout marked as pending.'
-                });
-                continue;
-            }
-
-            // 3. Reserve funds from funding pool if poolId is provided
-            if (poolId) {
-                try {
-                    await reservePoolFunds({
-                        poolId,
-                        orgId: req.user.id,
-                        amount,
-                        referenceId: contributionId
-                    });
-                } catch (poolError) {
-                    results.push({
-                        username: c.username,
-                        amount,
-                        status: 'pool_insufficient',
-                        message: poolError.message
-                    });
-                    continue;
-                }
-            }
-
-            // 4. Propose transaction on Flow blockchain
-            const txResult = await proposePayout(userDoc.wallet, amount);
-            const isSuccess = Boolean(txResult && txResult.success);
-
-            // 5. Settle or release pool reservation
-            if (poolId) {
-                await settlePoolReservation({
-                    poolId,
-                    orgId: req.user.id,
-                    amount,
-                    referenceId: contributionId,
-                    success: isSuccess
-                });
-            }
-
-            if (isSuccess) {
-                await Payout.create({
-                    contributionId,
-                    epochId,
-                    username: c.username,
-                    wallet: userDoc.wallet,
-                    amount,
-                    status: 'success',
-                    txResult
-                });
-
-                results.push({
-                    username: c.username,
-                    amount,
-                    status: 'success',
-                    txResult
-                });
-            } else {
-                results.push({
-                    username: c.username,
-                    amount,
-                    status: 'failed',
-                    message: txResult?.error || 'Blockchain transaction failed. Can be retried.',
-                    txResult
-                });
-            }
-
         const organization = await User.findById(req.user.id);
         if (!organization) return res.status(404).json({ error: "Organization account not found" });
         if (organization.role !== "organization") {
@@ -688,7 +467,6 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
                 amount,
                 txResult,
             });
- main
         }
 
         const successful = results.filter(item => item.txResult?.success).length;
@@ -710,9 +488,6 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
     }
 });
 
- feature/organization-funding-pool-model
-export default router;
-
 // The old endpoint name implied that it executed transfers. Keep it explicit
 // that proposals must now be created first and executed through the lifecycle API.
 router.post('/payout/execute', authenticateToken, requireRole('organization'), (req, res) => {
@@ -722,4 +497,3 @@ router.post('/payout/execute', authenticateToken, requireRole('organization'), (
 });
 
 export default router;
- main
