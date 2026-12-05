@@ -12,7 +12,10 @@ import {
     reservePoolFunds,
     settlePoolReservation
 } from '../services/fundingPoolService.js';
-
+import {
+    indexOrganizationRepositories,
+    getOrgIndexedContributions
+} from '../services/multiRepoIndexer.js';
 const router = express.Router();
 
 function authenticateToken(req, res, next) {
@@ -299,7 +302,35 @@ router.patch('/pools/:poolId', authenticateToken, async (req, res) => {
         res.status(400).json({ error: error.message });
     }
 });
+/**
+ * POST /api/org/repositories/index
+ * Trigger centralized multi-repository contribution indexing across all registered repos
+ */
+router.post('/repositories/index', authenticateToken, async (req, res) => {
+    try {
+        const summary = await indexOrganizationRepositories(req.user.id, process.env.GITHUB_PAT);
+        res.json({ success: true, summary });
+    } catch (error) {
+        res.status(500).json({ error: 'Multi-repo indexing failed', message: error.message });
+    }
+});
 
+/**
+ * GET /api/org/contributions/indexed
+ * Fetch indexed contributions across all registered repositories (supports ?repoId= & ?contributor=)
+ */
+router.get('/contributions/indexed', authenticateToken, async (req, res) => {
+    try {
+        const { repoId, contributor } = req.query;
+        const contributions = await getOrgIndexedContributions(req.user.id, {
+            repoId,
+            contributorUsername: contributor
+        });
+        res.json({ success: true, count: contributions.length, contributions });
+    } catch (error) {
+        res.status(500).json({ error: 'Server error', message: error.message });
+    }
+});
 // ============================================================================
 // PAYOUT EXECUTION ROUTE (IDEMPOTENT + FUNDING POOL BACKED)
 // ============================================================================
