@@ -1,8 +1,14 @@
 import express from 'express';
+ feature/organization-funding-pool-model
 import jwt from 'jsonwebtoken';
+
+import { authenticateToken } from '../middleware/auth.js';
+import { requireRole, organizationOwnsRepository } from '../middleware/authorization.js';
+ main
 import User from '../models/User.js';
 import Payout from '../models/Payout.js';
 import { proposePayout } from '../services/flowService.js';
+ feature/organization-funding-pool-model
 import { computeOrgContributors } from '../services/contributionService.js';
 import {
     createFundingPool,
@@ -12,6 +18,7 @@ import {
     reservePoolFunds,
     settlePoolReservation
 } from '../services/fundingPoolService.js';
+ feature/multi-repo-indexing
 import {
     indexOrganizationRepositories,
     getOrgIndexedContributions
@@ -23,6 +30,38 @@ function authenticateToken(req, res, next) {
     const token = auth && auth.split(' ')[1];
     if (!token) return res.status(401).json({ error: 'Access token required' });
 
+
+import { getTreasuryBalance } from '../services/flowTreasuryService.js';
+import {
+    calculatePayoutAllocations,
+    formatFlowUnits,
+    sumConfiguredBountyPools,
+    toFlowUnits,
+} from '../services/payoutAllocationService.js';
+import { decryptGitHubToken } from '../services/githubTokenService.js';
+import {
+    normalizeGitHubRepository,
+    verifyRepositoryAdminAccess,
+} from '../services/githubRepositoryAccessService.js';
+import { computeOrgContributors, DEFAULT_REPUTATION_WEIGHTS } from '../services/contributionService.js';
+import {
+    DEFAULT_SCORING_WEIGHTS,
+    mergeScoringWeights,
+    validateScoringWeights
+} from '../config/scoringWeights.js';
+ main
+ main
+
+import {
+    validateAddRepository,
+    validateRepoIdParam,
+    validateUpdateBranches,
+    validateRepoConfig,
+    sendValidationError,
+    normalizeRepoName
+} from '../middleware/validate.js';
+
+ feature/organization-funding-pool-model
     try {
         req.user = jwt.verify(token, process.env.JWT_SECRET);
         next();
@@ -30,6 +69,9 @@ function authenticateToken(req, res, next) {
         res.status(403).json({ error: 'Invalid or expired token' });
     }
 }
+
+const router = express.Router();
+ main
 
 /**
  * GET /api/org/all
@@ -46,6 +88,7 @@ router.get('/all', async (req, res) => {
                     owner: u.github,
                     ownerAvatar: u.avatarUrl || `https://github.com/${u.github}.png`,
                     weights: r.weights,
+                    reputationWeights: r.reputationWeights || DEFAULT_REPUTATION_WEIGHTS,
                     totalPool: 1000 + (r.name.length * 50), // Semi-stable pool
                     activePRs: 5 + (r.name.length % 5)
                 });
@@ -61,7 +104,7 @@ router.get('/all', async (req, res) => {
  * GET /api/org/contributors
  * Get real contributors for the repositories of the current organization.
  */
-router.get('/contributors', authenticateToken, async (req, res) => {
+router.get('/contributors', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const { contributors, recentEvents } = await computeOrgContributors(req.user.id, process.env.GITHUB_PAT);
         res.json({ success: true, contributors, recentEvents });
@@ -74,7 +117,7 @@ router.get('/contributors', authenticateToken, async (req, res) => {
  * GET /api/org/info
  * Get current user's repositories
  */
-router.get('/info', authenticateToken, async (req, res) => {
+router.get('/info', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const user = await User.findById(req.user.id);
         res.json({ success: true, repositories: user.repositories || [] });
@@ -84,9 +127,10 @@ router.get('/info', authenticateToken, async (req, res) => {
 });
 
 /**
- * Normalize a repo identifier to "owner/repo" format.
- * Accepts full GitHub URLs, github.com/owner/repo, or plain owner/repo.
+ * Load the authenticated organization together with its private, encrypted
+ * GitHub OAuth token. Contributors must not register or configure repositories.
  */
+ feature/organization-funding-pool-model
 function normalizeRepoName(input) {
     let cleaned = input.trim();
     cleaned = cleaned.replace(/^https?:\/\//i, '');   // remove https:// or http://
@@ -96,25 +140,87 @@ function normalizeRepoName(input) {
     const parts = cleaned.split('/').filter(Boolean);
     if (parts.length < 2) return cleaned; // can't normalize, return as-is
     return `${parts[0]}/${parts[1]}`;
+
+async function loadOrganizationForRepositoryWrite(req, res) {
+    const organization = await User.findById(req.user.id).select("+githubAccessTokenEncrypted");
+    if (!organization) {
+        res.status(404).json({ error: "Organization account not found" });
+        return null;
+    }
+    if (organization.role !== "organization") {
+        res.status(403).json({ error: "Only organization accounts can register or configure repositories" });
+        return null;
+    }
+    return organization;
+}
+
+/**
+ * Verify the current organization user's own GitHub admin permission.
+ * A shared server-side GITHUB_PAT is deliberately not used for this check.
+ */
+async function requireRepositoryAdminAccess(organization, repository, res) {
+    if (!process.env.GITHUB_TOKEN_ENCRYPTION_KEY) {
+        res.status(503).json({
+            error: "Repository ownership verification is not configured on this server",
+            code: "github_token_encryption_not_configured",
+        });
+        return false;
+    }
+
+    if (!organization.githubAccessTokenEncrypted) {
+        res.status(428).json({
+            error: "Reconnect GitHub to grant repository access before registering or configuring repositories",
+            code: "github_reauthorization_required",
+        });
+        return false;
+    }
+
+    let accessToken;
+    try {
+        accessToken = decryptGitHubToken(organization.githubAccessTokenEncrypted);
+    } catch (error) {
+        console.error("Unable to decrypt organization GitHub token:", error.message);
+        res.status(503).json({
+            error: "Stored GitHub authorization is unavailable. Reconnect GitHub after the server encryption key is configured.",
+            code: "github_authorization_unavailable",
+        });
+        return false;
+    }
+
+    const verification = await verifyRepositoryAdminAccess(repository, accessToken);
+    if (!verification.authorized) {
+        if (verification.retryAfter) res.set("Retry-After", verification.retryAfter);
+        res.status(verification.status).json({
+            error: verification.message,
+            code: verification.code,
+            repository: verification.repository,
+        });
+        return false;
+    }
+
+    return true;
+ main
 }
 
 /**
  * POST /api/org/repositories
  */
-router.post('/repositories', authenticateToken, async (req, res) => {
+router.post('/repositories', authenticateToken, requireRole('organization'), validateAddRepository, async (req, res) => {
     try {
-        const { repository } = req.body;
-        if (!repository) return res.status(400).json({ error: 'Repository name required' });
+        const repoName = req.normalizedRepo; // validated & normalized "owner/repo"
 
-        const repoName = normalizeRepoName(repository); // always store as owner/repo
+        const user = await loadOrganizationForRepositoryWrite(req, res);
+        if (!user) return;
 
-        const user = await User.findById(req.user.id);
-        const exists = user.repositories.find(r => r.name === repoName);
+        if (!(await requireRepositoryAdminAccess(user, repoName, res))) return;
+
+        const exists = user.repositories.find(r => r.name.toLowerCase() === repoName.toLowerCase());
         if (!exists) {
             user.repositories.push({
                 name: repoName,
                 targetBranches: ['main'],
-                weights: { impact: 0.2, complexity: 0.2, quality: 0.2, review: 0.2, priority: 0.2 }
+                weights: { ...DEFAULT_SCORING_WEIGHTS },
+                reputationWeights: DEFAULT_REPUTATION_WEIGHTS
             });
             await user.save();
         }
@@ -128,9 +234,19 @@ router.post('/repositories', authenticateToken, async (req, res) => {
  * GET /api/org/repositories/:repoId/branches
  * Fetch all branches for a repository from GitHub API
  */
-router.get('/repositories/:repoId/branches', authenticateToken, async (req, res) => {
+router.get('/repositories/:repoId/branches', authenticateToken, requireRole('organization'), validateRepoIdParam('repoId'), async (req, res) => {
     try {
+ feature/organization-funding-pool-model
         const repoName = normalizeRepoName(decodeURIComponent(req.params.repoId));
+
+        const repoName = req.normalizedRepoId;
+        const organization = await User.findById(req.user.id).select('repositories');
+        if (!organization) return res.status(404).json({ error: 'Organization account not found' });
+        if (!organizationOwnsRepository(organization, repoName)) {
+            return res.status(404).json({ error: 'Repository not found' });
+        }
+
+ main
         const pat = process.env.GITHUB_PAT;
 
         const headers = { 'Accept': 'application/vnd.github+json', 'User-Agent': 'Kinetic-App' };
@@ -163,16 +279,30 @@ router.get('/repositories/:repoId/branches', authenticateToken, async (req, res)
 /**
  * PUT /api/org/repositories/:repoId/branches
  */
+ feature/organization-funding-pool-model
 router.put('/repositories/:repoId/branches', authenticateToken, async (req, res) => {
-    try {
-        const repoName = normalizeRepoName(decodeURIComponent(req.params.repoId));
-        const { targetBranches } = req.body;
 
-        const user = await User.findById(req.user.id);
-        const repo = user.repositories.find(r => r.name === repoName);
+router.put('/repositories/:repoId/branches', authenticateToken, requireRole('organization'), validateRepoIdParam('repoId'), validateUpdateBranches, async (req, res) => {
+ main
+    try {
+        const repoName = req.normalizedRepoId;
+        const { targetBranches } = req.body;
+        if (!Array.isArray(targetBranches) || targetBranches.some(branch => typeof branch !== "string" || !branch.trim())) {
+            return res.status(400).json({ error: "targetBranches must be an array of non-empty branch names" });
+        }
+
+        const user = await loadOrganizationForRepositoryWrite(req, res);
+        if (!user) return;
+        const repo = user.repositories.find(r => r.name.toLowerCase() === repoName.toLowerCase());
         if (!repo) return res.status(404).json({ error: 'Repository not found' });
 
+ feature/organization-funding-pool-model
         repo.targetBranches = targetBranches;
+
+        if (!(await requireRepositoryAdminAccess(user, repoName, res))) return;
+
+        repo.targetBranches = [...new Set(targetBranches.map(branch => branch.trim()))];
+ main
         await user.save();
         res.json({ success: true, repositories: user.repositories });
     } catch (error) {
@@ -184,23 +314,40 @@ router.put('/repositories/:repoId/branches', authenticateToken, async (req, res)
  * PUT /api/org/repositories/:repoId/config
  * Update multiple repo settings at once
  */
-router.put('/repositories/:repoId/config', authenticateToken, async (req, res) => {
+router.put('/repositories/:repoId/config', authenticateToken, requireRole('organization'), validateRepoIdParam('repoId'), validateRepoConfig, async (req, res) => {
     try {
-        const repoName = decodeURIComponent(req.params.repoId);
-        const { targetBranches, weights, bountyPool } = req.body;
+        const repoName = req.normalizedRepoId;
+        const { targetBranches, weights, bountyPool, reputationWeights } = req.body;
 
-        const user = await User.findById(req.user.id);
-        const repo = user.repositories.find(r => r.name === repoName);
+        const user = await loadOrganizationForRepositoryWrite(req, res);
+        if (!user) return;
+        const repo = user.repositories.find(r => r.name.toLowerCase() === repoName.toLowerCase());
         if (!repo) return res.status(404).json({ error: 'Repository not found' });
 
-        if (targetBranches) repo.targetBranches = targetBranches;
+        if (!(await requireRepositoryAdminAccess(user, repoName, res))) return;
+
+        if (targetBranches !== undefined) {
+            if (!Array.isArray(targetBranches) || targetBranches.some(branch => typeof branch !== "string" || !branch.trim())) {
+                return res.status(400).json({ error: "targetBranches must be an array of non-empty branch names" });
+            }
+            repo.targetBranches = [...new Set(targetBranches.map(branch => branch.trim()))];
+        }
+
+        // Validate the final merged weights before mutating the repository.
+        let nextWeights = null;
         if (weights) {
-            repo.weights = {
-                impact: weights.impact ?? repo.weights.impact,
-                complexity: weights.complexity ?? repo.weights.complexity,
-                quality: weights.quality ?? repo.weights.quality,
-                review: weights.review ?? repo.weights.review,
-                priority: weights.priority ?? repo.weights.priority
+            nextWeights = mergeScoringWeights(repo.weights, weights);
+            const { valid, errors } = validateScoringWeights(nextWeights);
+            if (!valid) return sendValidationError(res, errors);
+        }
+
+        if (nextWeights) repo.weights = nextWeights;
+        if (reputationWeights) {
+            repo.reputationWeights = {
+                alpha: reputationWeights.alpha ?? repo.reputationWeights?.alpha ?? DEFAULT_REPUTATION_WEIGHTS.alpha,
+                beta: reputationWeights.beta ?? repo.reputationWeights?.beta ?? DEFAULT_REPUTATION_WEIGHTS.beta,
+                gamma: reputationWeights.gamma ?? repo.reputationWeights?.gamma ?? DEFAULT_REPUTATION_WEIGHTS.gamma,
+                delta: reputationWeights.delta ?? repo.reputationWeights?.delta ?? DEFAULT_REPUTATION_WEIGHTS.delta
             };
         }
         if (typeof bountyPool === 'number') repo.bountyPool = bountyPool;
@@ -212,6 +359,7 @@ router.put('/repositories/:repoId/config', authenticateToken, async (req, res) =
     }
 });
 
+ feature/organization-funding-pool-model
 // ============================================================================
 // ORGANIZATION FUNDING POOL MANAGEMENT ROUTES
 // ============================================================================
@@ -338,9 +486,16 @@ router.get('/contributions/indexed', authenticateToken, async (req, res) => {
 /**
  * POST /api/org/payout/execute
  * Propose payouts on Flow blockchain with idempotency guard and funding pool accounting
+
+/**
+ * POST /api/org/payout/propose
+ * Calculate proportional allocations against configured repository pools
+ * and the live Flow treasury balance, then submit per-wallet proposals.
+ main
  */
-router.post('/payout/execute', authenticateToken, async (req, res) => {
+router.post('/payout/propose', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
+ feature/organization-funding-pool-model
         const { epochId = 'epoch-default', poolId } = req.body;
         const { contributors } = await computeOrgContributors(req.user.id, process.env.GITHUB_PAT);
 
@@ -458,12 +613,113 @@ router.post('/payout/execute', authenticateToken, async (req, res) => {
                     txResult
                 });
             }
+
+        const organization = await User.findById(req.user.id);
+        if (!organization) return res.status(404).json({ error: "Organization account not found" });
+        if (organization.role !== "organization") {
+            return res.status(403).json({ error: "Only organization accounts can propose payouts" });
+        }
+        if (!Array.isArray(organization.repositories) || organization.repositories.length === 0) {
+            return res.status(400).json({ error: "No tracked repositories have configured funding pools" });
         }
 
-        res.json({ success: true, results });
+        const configuredPool = sumConfiguredBountyPools(organization.repositories);
+        const configuredPoolUnits = toFlowUnits(configuredPool);
+        if (configuredPoolUnits <= 0n) {
+            return res.status(400).json({ error: "Configured funding pools total zero FLOW" });
+        }
+
+        const treasuryBalance = await getTreasuryBalance();
+        const treasuryUnits = toFlowUnits(treasuryBalance);
+        const availableUnits = configuredPoolUnits < treasuryUnits ? configuredPoolUnits : treasuryUnits;
+        if (availableUnits <= 0n) {
+            return res.status(409).json({
+                error: "The Flow treasury has no available balance",
+                configuredPool,
+                treasuryBalance,
+            });
+        }
+
+        const { contributors } = await computeOrgContributors(req.user.id, process.env.GITHUB_PAT);
+        if (!Array.isArray(contributors) || contributors.length === 0) {
+            return res.status(400).json({ error: "No eligible contributors were found" });
+        }
+
+        const allocation = calculatePayoutAllocations(contributors, formatFlowUnits(availableUnits));
+        const usernames = allocation.recipientAllocations.map(item => item.username);
+        const users = await User.find({ github: { $in: usernames } }).select("github wallet");
+        const userByName = new Map(users.map(user => [user.github, user]));
+        const missingWallets = usernames.filter(username => !userByName.get(username)?.wallet);
+        if (missingWallets.length > 0) {
+            return res.status(409).json({
+                error: "Every allocated contributor must link a Flow wallet before proposals can be created",
+                missingWallets,
+                pendingAllocation: allocation.recipientAllocations,
+            });
+        }
+
+        const byWallet = new Map();
+        for (const item of allocation.recipientAllocations) {
+            const wallet = String(userByName.get(item.username).wallet).trim().toLowerCase();
+            if (!/^0x[0-9a-f]{16}$/.test(wallet)) {
+                return res.status(409).json({
+                    error: "A contributor has an invalid Flow wallet address",
+                    username: item.username,
+                });
+            }
+            const existing = byWallet.get(wallet) || { wallet, usernames: [], amountUnits: 0n };
+            existing.usernames.push(item.username);
+            existing.amountUnits += toFlowUnits(item.amount);
+            byWallet.set(wallet, existing);
+        }
+
+        const results = [];
+        for (const entry of byWallet.values()) {
+            const amount = formatFlowUnits(entry.amountUnits);
+            const txResult = await proposePayout(entry.wallet, Number(amount));
+            const payoutEvent = (txResult?.details?.events || []).find(event =>
+                String(event.type || "").endsWith(".PayoutProposed")
+            );
+            const payoutId = payoutEvent?.data?.id == null ? null : String(payoutEvent.data.id);
+            results.push({
+                payoutId,
+                wallet: entry.wallet,
+                usernames: entry.usernames,
+                amount,
+                txResult,
+            });
+ main
+        }
+
+        const successful = results.filter(item => item.txResult?.success).length;
+        const failed = results.length - successful;
+
+        res.json({
+            success: failed === 0,
+            configuredPool,
+            treasuryBalance,
+            availablePool: formatFlowUnits(availableUnits),
+            totalAllocated: allocation.totalAllocated,
+            totalProposals: results.length,
+            successfulProposals: successful,
+            failedProposals: failed,
+            results,
+        });
     } catch (error) {
         res.status(500).json({ error: 'Server error', message: error.message });
     }
 });
 
+ feature/organization-funding-pool-model
 export default router;
+
+// The old endpoint name implied that it executed transfers. Keep it explicit
+// that proposals must now be created first and executed through the lifecycle API.
+router.post('/payout/execute', authenticateToken, requireRole('organization'), (req, res) => {
+    return res.status(400).json({
+        error: "This endpoint no longer creates or executes payouts. Use POST /api/org/payout/propose to create proposals.",
+    });
+});
+
+export default router;
+ main
