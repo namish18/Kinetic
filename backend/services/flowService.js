@@ -70,14 +70,13 @@ export async function proposePayout(contributorAddress, amountFlow) {
     const cadence = `
         import KineticPayout from ${CONTRACT_ADDRESS}
         transaction(contributorArg: Address, amountArg: UFix64) {
-            let treasury: &KineticPayout.OrgTreasury
             prepare(signer: auth(BorrowValue) &Account) {
-                self.treasury = signer.storage.borrow<&KineticPayout.OrgTreasury>(from: /storage/OrgTreasury)
-                    ?? panic("Signer does not have an OrgTreasury setup in their storage")
-            }
-            execute {
+                let treasury = signer.storage.borrow<&KineticPayout.OrgTreasury>(
+                    from: /storage/OrgTreasury
+                ) ?? panic("Signer does not have an OrgTreasury setup in their storage")
+
                 let payouts: {Address: UFix64} = { contributorArg: amountArg }
-                self.treasury.submitPayout(amounts: payouts)
+                treasury.submitPayout(amounts: payouts, proposer: signer)
             }
         }
     `;
