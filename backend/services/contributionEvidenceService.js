@@ -1,8 +1,13 @@
-
+﻿
 import { createHash } from 'node:crypto';
 import ContributionEvidence from '../models/ContributionEvidence.js';
+import {
+    CURRENT_EVIDENCE_SCHEMA_VERSION,
+    isSupportedEvidenceSchemaVersion,
+    validateEvidencePayload
+} from './evidenceSchemaRegistry.js';
 
-export const EVIDENCE_SCHEMA_VERSION = 1;
+export const EVIDENCE_SCHEMA_VERSION = CURRENT_EVIDENCE_SCHEMA_VERSION;
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 
@@ -110,32 +115,13 @@ export async function createContributionEvidence(
         schemaVersion: EVIDENCE_SCHEMA_VERSION
     });
 
-    if (
-        typeof normalizedPayload.algorithmVersion !== 'string' ||
-        !normalizedPayload.algorithmVersion.trim()
-    ) {
-        throw new Error('algorithmVersion is required.');
-    }
+    const validation = validateEvidencePayload(
+        normalizedPayload,
+        EVIDENCE_SCHEMA_VERSION
+    );
 
-    if (
-        !normalizedPayload.scoringInputs ||
-        typeof normalizedPayload.scoringInputs !== 'object'
-    ) {
-        throw new Error('scoringInputs are required.');
-    }
-
-    if (
-        !normalizedPayload.configurationSnapshot ||
-        typeof normalizedPayload.configurationSnapshot !== 'object'
-    ) {
-        throw new Error('configurationSnapshot is required.');
-    }
-
-    if (
-        typeof normalizedPayload.score !== 'number' ||
-        !Number.isFinite(normalizedPayload.score)
-    ) {
-        throw new Error('A finite score is required.');
+    if (!validation.valid) {
+        throw new Error(validation.error);
     }
 
     const evidenceHash = hashEvidence(normalizedPayload);
@@ -277,7 +263,7 @@ export async function verifyContributionScore({
     }
 
     if (
-        evidence.schemaVersion !== EVIDENCE_SCHEMA_VERSION ||
+        !isSupportedEvidenceSchemaVersion(evidence.schemaVersion) ||
         scoreRecord.evidenceSchemaVersion !== evidence.schemaVersion
     ) {
         return fail(
@@ -318,9 +304,17 @@ export async function verifyContributionScore({
     }
 
     const payload = evidence.payload;
+    const payloadValidation = validateEvidencePayload(
+        payload,
+        evidence.schemaVersion
+    );
+
+    if (!payloadValidation.valid) {
+        return fail('invalid_evidence', payloadValidation.error);
+    }
+
 
     if (
-        payload.schemaVersion !== EVIDENCE_SCHEMA_VERSION ||
         payload.algorithmVersion !== scoreRecord.algorithmVersion ||
         payload.score !== scoreRecord.score
     ) {
