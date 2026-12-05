@@ -2,7 +2,20 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import User from '../models/User.js';
+import Payout from '../models/Payout.js';
 import { proposePayout } from '../services/flowService.js';
+<<<<<<< Updated upstream
+=======
+import { computeOrgContributors } from '../services/contributionService.js';
+import {
+    createFundingPool,
+    depositToPool,
+    updatePoolStatus,
+    getOrgPools,
+    reservePoolFunds,
+    settlePoolReservation
+} from '../services/fundingPoolService.js';
+>>>>>>> Stashed changes
 
 const router = express.Router();
 
@@ -165,7 +178,7 @@ router.put('/repositories/:repoId/branches', authenticateToken, async (req, res)
         const user = await User.findById(req.user.id);
         const repo = user.repositories.find(r => r.name === repoName);
         if (!repo) return res.status(404).json({ error: 'Repository not found' });
-        
+
         repo.targetBranches = targetBranches;
         await user.save();
         res.json({ success: true, repositories: user.repositories });
@@ -206,32 +219,235 @@ router.put('/repositories/:repoId/config', authenticateToken, async (req, res) =
     }
 });
 
+<<<<<<< Updated upstream
 export default router;
+=======
+// ============================================================================
+// ORGANIZATION FUNDING POOL MANAGEMENT ROUTES
+// ============================================================================
+
+/**
+ * POST /api/org/pools
+ * Create a new organization funding pool
+ */
+router.post('/pools', authenticateToken, async (req, res) => {
+    try {
+        if (req.user.role && req.user.role !== 'organization') {
+            return res.status(403).json({ error: 'Only organization administrators can create funding pools.' });
+        }
+
+        const { name, description, assetType } = req.body;
+        const pool = await createFundingPool({
+            orgId: req.user.id,
+            name,
+            description,
+            assetType,
+            createdBy: req.user.id
+        });
+
+        res.status(201).json({ success: true, pool });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+/**
+ * POST /api/org/pools/:poolId/deposit
+ * Deposit funds into an organization funding pool
+ */
+router.post('/pools/:poolId/deposit', authenticateToken, async (req, res) => {
+    try {
+        if (req.user.role && req.user.role !== 'organization') {
+            return res.status(403).json({ error: 'Only organization administrators can deposit funds.' });
+        }
+
+        const { amount, txHash } = req.body;
+        const pool = await depositToPool({
+            poolId: req.params.poolId,
+            orgId: req.user.id,
+            amount,
+            txHash,
+            actorId: req.user.id
+        });
+
+        res.json({ success: true, pool });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+/**
+ * GET /api/org/pools
+ * List all funding pools and aggregated treasury balances for the organization
+ */
+router.get('/pools', authenticateToken, async (req, res) => {
+    try {
+        const data = await getOrgPools(req.user.id);
+        res.json({ success: true, ...data });
+    } catch (error) {
+        res.status(500).json({ error: 'Server error', message: error.message });
+    }
+});
+
+/**
+ * PATCH /api/org/pools/:poolId
+ * Update funding pool lifecycle status (active | paused | closed)
+ */
+router.patch('/pools/:poolId', authenticateToken, async (req, res) => {
+    try {
+        if (req.user.role && req.user.role !== 'organization') {
+            return res.status(403).json({ error: 'Unauthorized: Only organization administrators can manage pools.' });
+        }
+
+        const { status } = req.body;
+        const pool = await updatePoolStatus({
+            poolId: req.params.poolId,
+            orgId: req.user.id,
+            status,
+            actorId: req.user.id
+        });
+
+        res.json({ success: true, pool });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+// ============================================================================
+// PAYOUT EXECUTION ROUTE (IDEMPOTENT + FUNDING POOL BACKED)
+// ============================================================================
+>>>>>>> Stashed changes
 
 /**
  * POST /api/org/payout/execute
- * Propose payouts on the Flow blockchain for all contributors 
+ * Propose payouts on Flow blockchain with idempotency guard and funding pool accounting
  */
 router.post('/payout/execute', authenticateToken, async (req, res) => {
     try {
+        const { epochId = 'epoch-default', poolId } = req.body;
         const { contributors } = await computeOrgContributors(req.user.id, process.env.GITHUB_PAT);
-        
+
         if (!contributors || contributors.length === 0) {
             return res.status(400).json({ error: 'No contributors found to payout.' });
         }
 
         const fallbackWallet = process.env.FLOW_ADDRESS || "0x01cf0e2f2f715450";
         const results = [];
-        
+
         for (const c of contributors) {
-            const amount = c.totalScore * 5; // 5 FLOW per pt (as defined in frontend)
+            const amount = c.totalScore * 5; // 5 FLOW per pt
             if (amount <= 0) continue;
+
+            const contributionId = `${c.username}_${c.prId || c.totalScore}`;
+
+            // 1. Idempotency check
+            const existingPayout = await Payout.findOne({
+                contributionId,
+                epochId,
+                status: { $in: ['success', 'pending_wallet'] }
+            });
+
+            if (existingPayout) {
+                console.log(`Repo Payout: Idempotency triggered for ${c.username} (${contributionId}) in epoch ${epochId}`);
+                results.push({
+                    username: c.username,
+                    amount: existingPayout.amount,
+                    status: 'already_processed',
+                    message: 'Payout already processed for this contribution and epoch.',
+                    txResult: existingPayout.txResult
+                });
+                continue;
+            }
 
             const userDoc = await User.findOne({ github: c.username });
             const wallet = userDoc?.wallet || fallbackWallet;
 
+<<<<<<< Updated upstream
             const txResult = await proposePayout(wallet, amount);
             results.push({ username: c.username, amount, txResult });
+=======
+            // 2. Check linked wallet
+            if (!userDoc?.wallet) {
+                console.log(`Repo Payout: Contributor ${c.username} has no linked wallet. Setting status to pending.`);
+                await Payout.create({
+                    contributionId,
+                    epochId,
+                    username: c.username,
+                    wallet: 'unlinked',
+                    amount,
+                    status: 'pending_wallet'
+                });
+                results.push({
+                    username: c.username,
+                    amount,
+                    status: 'pending_wallet',
+                    message: 'Contributor wallet is not linked. Payout marked as pending.'
+                });
+                continue;
+            }
+
+            // 3. Reserve funds from funding pool if poolId is provided
+            if (poolId) {
+                try {
+                    await reservePoolFunds({
+                        poolId,
+                        orgId: req.user.id,
+                        amount,
+                        referenceId: contributionId
+                    });
+                } catch (poolError) {
+                    results.push({
+                        username: c.username,
+                        amount,
+                        status: 'pool_insufficient',
+                        message: poolError.message
+                    });
+                    continue;
+                }
+            }
+
+            // 4. Propose transaction on Flow blockchain
+            const txResult = await proposePayout(userDoc.wallet, amount);
+            const isSuccess = Boolean(txResult && txResult.success);
+
+            // 5. Settle or release pool reservation
+            if (poolId) {
+                await settlePoolReservation({
+                    poolId,
+                    orgId: req.user.id,
+                    amount,
+                    referenceId: contributionId,
+                    success: isSuccess
+                });
+            }
+
+            if (isSuccess) {
+                await Payout.create({
+                    contributionId,
+                    epochId,
+                    username: c.username,
+                    wallet: userDoc.wallet,
+                    amount,
+                    status: 'success',
+                    txResult
+                });
+
+                results.push({
+                    username: c.username,
+                    amount,
+                    status: 'success',
+                    txResult
+                });
+            } else {
+                results.push({
+                    username: c.username,
+                    amount,
+                    status: 'failed',
+                    message: txResult?.error || 'Blockchain transaction failed. Can be retried.',
+                    txResult
+                });
+            }
+>>>>>>> Stashed changes
         }
 
         res.json({ success: true, results });
