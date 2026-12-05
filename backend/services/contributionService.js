@@ -9,6 +9,7 @@ import User from '../models/User.js';
 import { calculateSpamPenalty } from './kineticMechanisms.js';
 import AlgorithmVersion from '../models/AlgorithmVersion.js';
 import ContributionScore from '../models/ContributionScore.js';
+import ContributionEvidence from '../models/ContributionEvidence.js';
 import { ensureContributionEvidence, getEvidenceCIDs, evidenceKey } from './evidenceService.js';
 import { createContributionEvidence } from './contributionEvidenceService.js';
 import ContributionEvent from '../models/ContributionEvent.js';
@@ -575,10 +576,11 @@ export async function computeContributionScore(username, token, options = {}) {
 
             const prPoints = Math.round(result.score * 20 * 10) / 10;
 
-            totalPoints += prPoints;
-
             const scoreKey = { username, repository: record.repoFullName, prNumber: record.prData.number };
-            const previousScore = await ContributionScore.findOne(scoreKey).select('score algorithmVersion evidenceCID evidenceDigest evidencePending evidenceCheckedAt').lean().catch(() => null);
+            const previousScore = await ContributionScore.findOne(scoreKey)
+                .select('score algorithmVersion configurationSnapshot calculatedAt evidenceReference evidenceHash evidenceSchemaVersion evidenceCID evidenceDigest evidencePending evidenceCheckedAt')
+                .lean()
+                .catch(() => null);
 
             // ── Persist score with algorithm version + config snapshot ──
             const scoringInputs = {
@@ -598,27 +600,31 @@ export async function computeContributionScore(username, token, options = {}) {
                     : null,
             };
 
+            // Only create immutable score evidence for a score that does not yet exist.
+            // Existing score evidence must never be replaced by a newly calculated snapshot.
             let evidence = null;
-            try {
-                evidence = await createContributionEvidence({
-                    algorithmVersion: ALGORITHM_VERSION,
-                    scoringInputs,
-                    configurationSnapshot,
-                    score: prPoints
-                });
-            } catch (err) {
-                console.error(
-                    `Failed to generate contribution evidence for PR #${record.prData.number}:`,
-                    err.message
-                );
+            if (!previousScore) {
+                try {
+                    evidence = await createContributionEvidence({
+                        algorithmVersion: ALGORITHM_VERSION,
+                        scoringInputs,
+                        configurationSnapshot,
+                        score: prPoints
+                    });
+                } catch (err) {
+                    console.error(
+                        `Failed to generate contribution evidence for PR #${record.prData.number}:`,
+                        err.message
+                    );
+                }
             }
 
-            let scorePersisted = false;
+            let scoreRecord = null;
             try {
-                await ContributionScore.findOneAndUpdate(
+                scoreRecord = await ContributionScore.findOneAndUpdate(
                     scoreKey,
                     {
-                        $set: {
+                        $setOnInsert: {
                             score: prPoints,
                             algorithmVersion: ALGORITHM_VERSION,
                             configurationSnapshot,
@@ -630,9 +636,8 @@ export async function computeContributionScore(username, token, options = {}) {
                             calculatedAt: new Date()
                         }
                     },
-                    { upsert: true, new: true }
+                    { upsert: true, new: true, setDefaultsOnInsert: true }
                 );
-                scorePersisted = true;
             } catch (dbErr) {
                 console.error(
                     'Failed to persist contribution score:',
@@ -640,29 +645,62 @@ export async function computeContributionScore(username, token, options = {}) {
                 );
             }
 
-            // Store the evidence package on IPFS and link its CID to this contribution.
-            // Skipped when the score itself could not be saved, since there is nothing to link to.
-            if (scorePersisted) {
+            const scorePersisted = Boolean(scoreRecord);
+            const persistedScore = scoreRecord?.score ?? previousScore?.score ?? prPoints;
+            const persistedAlgorithmVersion = scoreRecord?.algorithmVersion ?? previousScore?.algorithmVersion ?? ALGORITHM_VERSION;
+
+            // Use the immutable evidence payload as the source of truth for CI packages.
+            // Never publish freshly recalculated inputs against an older persisted score.
+            const evidenceReference = scoreRecord?.evidenceReference ?? previousScore?.evidenceReference;
+            let persistedEvidencePayload = null;
+
+            // Always load the evidence linked to the score that MongoDB retained.
+            // This also handles concurrent first-time scoring safely.
+            if (scorePersisted && evidenceReference) {
+                persistedEvidencePayload = await ContributionEvidence.findById(evidenceReference)
+                    .lean()
+                    .then(item => item?.payload || null)
+                    .catch(() => null);
+            } else if (
+                scorePersisted &&
+                evidence &&
+                scoreRecord?.evidenceReference === evidence.reference
+            ) {
+                persistedEvidencePayload = evidence.payload;
+            }
+
+            if (scorePersisted && persistedEvidencePayload) {
+                const originalInputs = persistedEvidencePayload.scoringInputs || {};
+                const originalConfig = persistedEvidencePayload.configurationSnapshot || {};
                 await ensureContributionEvidence({
                     contribution: {
                         ...scoreKey,
                         prUrl: record.prData.html_url,
                         mergedAt: record.prData.merged_at
                     },
-                    scoreInputs: { ...record.metrics, reputation: contributorReputation, weights: result.details?.weights },
-                    score: prPoints,
-                    algorithm: { name: ALGORITHM_NAME, version: ALGORITHM_VERSION },
+                    scoreInputs: {
+                        ...(originalInputs.metrics || {}),
+                        reputation: originalInputs.reputation,
+                        weights: originalConfig.weights
+                    },
+                    score: persistedScore,
+                    algorithm: {
+                        name: ALGORITHM_NAME,
+                        version: persistedAlgorithmVersion
+                    },
                     previous: previousScore,
                     token: githubToken
                 }, options.evidence);
             }
 
+            totalPoints += persistedScore;
+
             prDetails.push({
                 id: record.prData.number,
                 title: record.prData.title,
                 repo: record.repoFullName,
-                score: prPoints,
-                algorithmVersion: ALGORITHM_VERSION,
+                score: persistedScore,
+                algorithmVersion: persistedAlgorithmVersion,
                 status: 'merged',
                 date: record.prData.merged_at?.split('T')[0] || 'N/A',
                 link: record.prData.html_url,
