@@ -39,8 +39,10 @@ describe('Contribution Scoring & Metrics Regression', () => {
 
         const metrics = extractPRMetrics(rawPR);
 
-        // 1. Complexity: log(500 + 1) / log(10000 + 1)
-        const expectedComplexity = Math.log(501) / Math.log(10001);
+        // 1. Complexity fallback: LOC 20%, changed files 50%, commits 30%.
+        const expectedComplexity = (0.20 * Math.log(501) / Math.log(10001)) +
+            (0.50 * Math.log(6) / Math.log(51)) +
+            (0.30 * Math.log(5) / Math.log(21));
         assert.ok(Math.abs(metrics.complexity - expectedComplexity) < 0.001);
 
         // 2. Impact: (5 * 2 + 4) / 50 = 14 / 50 = 0.28
