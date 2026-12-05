@@ -1,11 +1,8 @@
 import express from 'express';
 import jwt from 'jsonwebtoken';
-import mongoose from 'mongoose';
 import User from '../models/User.js';
 import Payout from '../models/Payout.js';
 import { proposePayout } from '../services/flowService.js';
-<<<<<<< Updated upstream
-=======
 import { computeOrgContributors } from '../services/contributionService.js';
 import {
     createFundingPool,
@@ -15,7 +12,6 @@ import {
     reservePoolFunds,
     settlePoolReservation
 } from '../services/fundingPoolService.js';
->>>>>>> Stashed changes
 
 const router = express.Router();
 
@@ -31,8 +27,6 @@ function authenticateToken(req, res, next) {
         res.status(403).json({ error: 'Invalid or expired token' });
     }
 }
-
-import { computeOrgContributors } from '../services/contributionService.js';
 
 /**
  * GET /api/org/all
@@ -91,13 +85,11 @@ router.get('/info', authenticateToken, async (req, res) => {
  * Accepts full GitHub URLs, github.com/owner/repo, or plain owner/repo.
  */
 function normalizeRepoName(input) {
-    // Strip protocol and domain if present
     let cleaned = input.trim();
     cleaned = cleaned.replace(/^https?:\/\//i, '');   // remove https:// or http://
     cleaned = cleaned.replace(/^github\.com\//i, ''); // remove github.com/
     cleaned = cleaned.replace(/\.git$/i, '');          // remove trailing .git
     cleaned = cleaned.replace(/\/+$/, '');             // remove trailing slashes
-    // Now should be "owner/repo" — take only first two path segments
     const parts = cleaned.split('/').filter(Boolean);
     if (parts.length < 2) return cleaned; // can't normalize, return as-is
     return `${parts[0]}/${parts[1]}`;
@@ -135,7 +127,6 @@ router.post('/repositories', authenticateToken, async (req, res) => {
  */
 router.get('/repositories/:repoId/branches', authenticateToken, async (req, res) => {
     try {
-        // Normalize in case old records were stored as full URLs
         const repoName = normalizeRepoName(decodeURIComponent(req.params.repoId));
         const pat = process.env.GITHUB_PAT;
 
@@ -169,7 +160,6 @@ router.get('/repositories/:repoId/branches', authenticateToken, async (req, res)
 /**
  * PUT /api/org/repositories/:repoId/branches
  */
-
 router.put('/repositories/:repoId/branches', authenticateToken, async (req, res) => {
     try {
         const repoName = normalizeRepoName(decodeURIComponent(req.params.repoId));
@@ -219,9 +209,6 @@ router.put('/repositories/:repoId/config', authenticateToken, async (req, res) =
     }
 });
 
-<<<<<<< Updated upstream
-export default router;
-=======
 // ============================================================================
 // ORGANIZATION FUNDING POOL MANAGEMENT ROUTES
 // ============================================================================
@@ -316,7 +303,6 @@ router.patch('/pools/:poolId', authenticateToken, async (req, res) => {
 // ============================================================================
 // PAYOUT EXECUTION ROUTE (IDEMPOTENT + FUNDING POOL BACKED)
 // ============================================================================
->>>>>>> Stashed changes
 
 /**
  * POST /api/org/payout/execute
@@ -331,7 +317,6 @@ router.post('/payout/execute', authenticateToken, async (req, res) => {
             return res.status(400).json({ error: 'No contributors found to payout.' });
         }
 
-        const fallbackWallet = process.env.FLOW_ADDRESS || "0x01cf0e2f2f715450";
         const results = [];
 
         for (const c of contributors) {
@@ -360,12 +345,7 @@ router.post('/payout/execute', authenticateToken, async (req, res) => {
             }
 
             const userDoc = await User.findOne({ github: c.username });
-            const wallet = userDoc?.wallet || fallbackWallet;
 
-<<<<<<< Updated upstream
-            const txResult = await proposePayout(wallet, amount);
-            results.push({ username: c.username, amount, txResult });
-=======
             // 2. Check linked wallet
             if (!userDoc?.wallet) {
                 console.log(`Repo Payout: Contributor ${c.username} has no linked wallet. Setting status to pending.`);
@@ -447,7 +427,6 @@ router.post('/payout/execute', authenticateToken, async (req, res) => {
                     txResult
                 });
             }
->>>>>>> Stashed changes
         }
 
         res.json({ success: true, results });
@@ -455,3 +434,5 @@ router.post('/payout/execute', authenticateToken, async (req, res) => {
         res.status(500).json({ error: 'Server error', message: error.message });
     }
 });
+
+export default router;
