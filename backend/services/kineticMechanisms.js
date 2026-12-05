@@ -1,10 +1,11 @@
 /**
- * Kinetic Core Mechanisms 
- * Implements: Proof-of-Build (CI/CD Verification) & Quadratic Funding
+ * Kinetic Core Mechanisms
+ * Implements: Proof-of-Build (CI/CD Verification), Contribution Signal Evaluation & Quadratic Funding
  */
 
 import { computeContributionScore } from './contributionService.js';
 import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
+import { calculateEcosystemImpactScore } from './impactEvaluator.js';
 
 // ─────────────────────────────────────────────────────────────
 // Mechanism 1: Proof-of-Build (CI/CD Verification)
@@ -12,9 +13,9 @@ import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
 // ─────────────────────────────────────────────────────────────
 
 /**
- * Verifies a GitHub Actions run to ensure the code actually executes 
+ * Verifies a GitHub Actions run to ensure the code actually executes
  * in a real CI environment, proving it's not a spam repository.
- * 
+ *
  * @param {string} ownerRepo - Format: "username/repo"
  * @param {string|number} runId - The GitHub Actions run ID
  * @param {string} token - GitHub PAT
@@ -41,16 +42,45 @@ export async function verifyProofOfBuild(ownerRepo, runId, token) {
         return false;
     }
 }
-// Replace comment-count-based review calculation with substantive review evaluation
-const reviewEvaluation = calculateSubstantiveReviewScore({
-    reviews: pr.reviews,
-    reviewComments: pr.reviewComments
-});
 
-const reviewScore = reviewEvaluation.reviewScore;
+/**
+ * Evaluates substantive review and ecosystem impact signals for a PR payload.
+ *
+ * @param {Object} pr - Pull request payload with reviews, reviewComments, and ecosystem metadata
+ * @returns {Object} Evaluated reviewScore and impactScore
+ */
+export function evaluatePrMechanismSignals(pr = {}) {
+    const reviewEvaluation = calculateSubstantiveReviewScore({
+        reviews: pr.reviews,
+        reviewComments: pr.reviewComments
+    });
+
+    const impactEvaluation = calculateEcosystemImpactScore({
+        dependentReposCount: pr.dependentReposCount,
+        downstreamReferences: pr.downstreamReferences,
+        forkCount: pr.forkCount,
+        internalConsumers: pr.internalConsumers,
+        externalConsumers: pr.externalConsumers,
+        exportedSymbolsChanged: pr.exportedSymbolsChanged,
+        affectedProjectsCount: pr.affectedProjectsCount,
+        touchesPublicApi: pr.touchesPublicApi,
+        files: pr.files,
+        patch: pr.patch,
+        changedFiles: pr.changedFiles,
+        commitsCount: pr.commitsCount
+    });
+
+    return {
+        reviewScore: reviewEvaluation.reviewScore,
+        reviewBreakdown: reviewEvaluation.breakdown,
+        impactScore: impactEvaluation.impactScore,
+        impactBreakdown: impactEvaluation.breakdown
+    };
+}
+
 // ─────────────────────────────────────────────────────────────
 // Mechanism 2: Dependency-Weighted Quadratic Funding (DWQF)
-// Distributes funds based on the number of contributors, but 
+// Distributes funds based on the number of contributors, but
 // weighs their votes using their MSTS score (impact) instead of money
 // ─────────────────────────────────────────────────────────────
 
@@ -58,7 +88,7 @@ const reviewScore = reviewEvaluation.reviewScore;
  * Calculates Quadratic Funding distribution for a set of projects.
  * Standard QF: Funding = (Sum of square roots of contributions)^2
  * Kinetic QF: Contribution = User MSTS Score (Impact) instead of Capital
- * 
+ *
  * @param {number} totalPool - The total funding pool (e.g., $10,000)
  * @param {Array} projects - Array of projects with their voter details
  * @returns {Array} Projects mapped with their allocated funds
