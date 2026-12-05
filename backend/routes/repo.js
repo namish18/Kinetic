@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import Payout from '../models/Payout.js';
 import { proposePayout } from '../services/flowService.js';
+import { reassessContributionScores } from './revertDetector.js';
 import { computeOrgContributors } from '../services/contributionService.js';
 import {
     createFundingPool,
@@ -30,6 +31,13 @@ function authenticateToken(req, res, next) {
         res.status(403).json({ error: 'Invalid or expired token' });
     }
 }
+// Apply revert & invalidation detection before computing final contributor score
+const reassessedPRs = reassessContributionScores(contributorPRs);
+
+const totalScore = reassessedPRs.reduce(
+    (sum, pr) => sum + (pr.adjustedScore ?? pr.score ?? 0),
+    0
+);
 
 /**
  * GET /api/org/all
