@@ -6,6 +6,7 @@
  */
 
 import User from '../models/User.js';
+import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
 
 const MAX_LINES = 10000;
 const REPUTATION_INFLUENCE_LAMBDA = 0.5;

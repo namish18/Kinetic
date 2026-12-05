@@ -4,6 +4,7 @@
  */
 
 import { computeContributionScore } from './contributionService.js';
+import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
 
 // ─────────────────────────────────────────────────────────────
 // Mechanism 1: Proof-of-Build (CI/CD Verification)
@@ -40,7 +41,13 @@ export async function verifyProofOfBuild(ownerRepo, runId, token) {
         return false;
     }
 }
+// Replace comment-count-based review calculation with substantive review evaluation
+const reviewEvaluation = calculateSubstantiveReviewScore({
+    reviews: pr.reviews,
+    reviewComments: pr.reviewComments
+});
 
+const reviewScore = reviewEvaluation.reviewScore;
 // ─────────────────────────────────────────────────────────────
 // Mechanism 2: Dependency-Weighted Quadratic Funding (DWQF)
 // Distributes funds based on the number of contributors, but 
