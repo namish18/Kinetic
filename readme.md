@@ -10,7 +10,7 @@
 Traditional bounty systems are "first-come, first-served" or based on simplistic commit counts. This leads to **micro-PR farming**, **code bloat**, and **reputation dominance**, where new, high-quality contributors struggle to compete against established "elites."
 
 ### The Solution - KINETIC
-Kinetic triangulates six independent signal layers using its **MSTS engine** to determine a contributor's final value. It incentivizes **high-leverage engineering**, **cross-repo collaboration**, and **production-grade reliability**.
+Kinetic evaluates five contribution metrics using its **MSTS engine**: impact, complexity, quality, review, and priority. It also applies a reputation multiplier and timestamp-based spam penalty when the required history is available.
 
 
 ---
@@ -25,7 +25,6 @@ Kinetic triangulates six independent signal layers using its **MSTS engine** to 
   - [Flow Blockchain Setup](#flow-blockchain-setup)
 - [Features](#features)
   - [The Contribution Scoring Engine (MSTS v2)](#the-contribution-scoring-engine-msts-v2)
-  - [Proof-of-Build Verification](#1-the-verification-gate-proof-of-build)
   - [Decentralized Identity](#decentralized-identity)
   - [Autonomous FLOW Payouts](#autonomous-flow-payouts)
 
@@ -50,7 +49,6 @@ sequenceDiagram
     participant BC as Flow Blockchain (Cadence)
 
     GH->>KB: PR Merged / Review Submitted
-    KB->>GH: Query GitHub Actions (Proof-of-Build)
     KB->>KB: Calculate MSTS (Multi-Signal Score)
     KB->>DB: Persist Contribution Data
     KB->>BC: Propose Payout (Transaction)
@@ -63,8 +61,6 @@ sequenceDiagram
 | **Frontend** | Next.js 16, React 19, Tailwind CSS 4, GSAP | High-fidelity dashboard for organizations and contributors. |
 | **Backend** | Node.js, Express, MongoDB, Passport (OAuth) | Scoring engine, DID management, and webhook orchestration. |
 | **Blockchain** | Flow Testnet, Cadence, FCL | Secure, transparent treasury management and multi-sig distributions. |
-
-
 ---
 
 ## How to Run the Project
@@ -100,19 +96,37 @@ You will also need the following external accounts and credentials:
    npm install
    ```
 
-3. Create a `.env` file in the `backend/` directory with the following variables:
+3. Create your environment file and fill in every required value:
 
-   ```env
-   PORT=5000
-   MONGODB_URI=<your-mongodb-connection-string>
-   GITHUB_CLIENT_ID=<your-github-oauth-client-id>
-   GITHUB_CLIENT_SECRET=<your-github-oauth-client-secret>
-   SESSION_SECRET=<a-secure-random-string>
-   JWT_SECRET=<a-secure-random-string>
-   FRONTEND_URL=http://localhost:3000
-   FLOW_ADDRESS=<your-flow-testnet-account-address>
-   FLOW_PRIVATE_KEY=<your-flow-testnet-private-key>
+   ```bash
+   cp .env.example .env
    ```
+
+   Generate each secret separately, because they must all be different:
+
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+
+   The server checks its configuration before doing anything else. It refuses to start if a required value is missing, weak or still a placeholder, and the error names each variable without printing its value.
+
+   | Variable | Required | Notes |
+   | --- | --- | --- |
+   | `MONGODB_URI` | Yes | `mongodb://` or `mongodb+srv://` connection string |
+   | `GITHUB_CLIENT_ID` | Yes | From your GitHub OAuth app |
+   | `GITHUB_CLIENT_SECRET` | Yes | From your GitHub OAuth app |
+   | `SESSION_SECRET` | Yes | Random, at least 32 bytes |
+   | `JWT_SECRET` | Yes | Random, at least 32 bytes |
+   | `GITHUB_WEBHOOK_SECRET` | Yes | Random, at least 32 bytes. Enter the same value in your GitHub webhook settings |
+   | `DID_SEED_SECRET` | Yes | Random, at least 32 bytes. Do not change it once users exist, because every user's DID is derived from it |
+   | `PORT` | No | Defaults to `5000` |
+   | `FRONTEND_URL` | No | Defaults to `http://localhost:3000` |
+   | `GITHUB_CALLBACK_URL` | No | Defaults to `http://localhost:5000/api/auth/github/callback` |
+   | `GITHUB_PAT` | No | Required to verify Proof-of-Build against GitHub Actions. Without it, verification cannot complete and contributions are not scored until verification succeeds. |
+   | `FLOW_ADDRESS` | No | `0x` followed by 16 hexadecimal characters. Needed to read on-chain payouts |
+   | `FLOW_CONTRACT_ADDRESS` | No | Defaults to `FLOW_ADDRESS` |
+   | `FLOW_PRIVATE_KEY` | No | 64 hexadecimal characters. Without it the server runs but on-chain payout transactions fail |
+   | `REPUTATION_ALPHA`, `_BETA`, `_GAMMA`, `_DELTA` | No | Historical reputation weights |
 
 4. Start the development server:
 
@@ -187,44 +201,50 @@ Refer to the [Flow CLI Documentation](https://developers.flow.com/tools/flow-cli
 
 ### The Contribution Scoring Engine
 
-Kinetic moves beyond "vanity metrics" (like commit counts or lines of code) by employing a multi-staged algorithmic pipeline. This engine ensures that payouts are mathematically proportional to the **actual engineering value** delivered.
+Kinetic moves beyond "vanity metrics" (like commit counts or lines of code) by employing a multi-stage scoring pipeline. The engine evaluates contribution quality and impact, while payout amounts are calculated separately using the resulting PR or organization contributor scores.
 
-#### 1. The Verification Gate: Proof-of-Build
-Before any analysis occurs, every contribution must pass the **Proof-of-Build** gate. Kinetic queries the GitHub Actions API to verify that the specific commit hash successfully passed all CI/CD integration tests.
-> [!IMPORTANT]
-> Merged code without a corresponding successful build trace receives a final score of **zero**.
 
 #### 2. The Algorithmic Pipeline
 
 ```mermaid
 graph TD
-    A[Merged PR] --> B{Proof-of-Build}
-    B -- Fail --> C[Score: 0]
-    B -- Pass --> D[Anti-Gaming Filters]
-    D -- Spam/Low Quality --> C
-    D -- Valid --> E[Base Scoring Engine]
-    E --> F[Reputation Multiplier]
-    F --> G[Post-Adjustment Filters]
-    G --> H[Final Payout Allocation]
+    A[Merged PR in a registered repository] --> B{Proof-of-Build verified?}
+    B -- No --> C[No PR score or reputation credit]
+    B -- Yes --> D[Calculate five PR metrics]
+    D --> E{Anti-Gaming filters}
+    E -- Rejected --> F[PR score: 0]
+    E -- Accepted --> G[Repository-weighted base score]
+    G --> H[Contributor reputation multiplier]
+    H --> I[Timestamp-based spam penalty]
+    I --> J[Final PR score]
+    J --> K[Scale by 20; accumulate points]
+    K --> L[Contributor score capped at 100]
 ```
 
 #### 3. Core Scoring Components
 
 | Layer | Component | Description |
 | :--- | :--- | :--- |
-| **Filter** | **Anti-Gaming** | Hard cutoffs for quality (<0.3) and impact (<0.2) to prevent "micro-PR" farming. |
-| **Base** | **Impact & Complexity** | Log-scaled complexity calculation `log(lines + 1) / log(max + 1)` prevents reward for "code bloat". |
-| **Base** | **Review Depth** | Maintainer review scores and comment density; rewards "consensus-building" code. |
-| **Incentive**| **Reputation (1.5x)** | A capped 1.5x multiplier based on historical consistency and "Code Survival Rate". |
-| **Stability**| **Diminishing Returns** | Applies a penalty factor `1 / (1 + 0.1*(k-1))` for high-frequency PR spamming. |
+| **Eligibility** | **Proof-of-Build** | A merged PR in a registered repository is eligible only after GitHub Actions verifies its PR head commit or merge commit. Runs must be triggered by that commit (push, pull_request, or merge_group); at least one latest workflow/event run must succeed, and no latest run may be pending or have a failing conclusion. |
+| **Filter** | **Anti-Gaming** | Rejects PRs with quality below 0.3 or review below 0.3, and PRs where both impact and complexity are below 0.2. |
+| **Base** | **Impact** | `min(1, ((changed_files * 2) + commits) / 50)`. |
+| **Base** | **Complexity** | `min(1, log(additions + deletions + 1) / log(10001))`. |
+| **Base** | **Review** | `min(1, (review_comments / 10) + 0.5)`. |
+| **Base** | **Quality** | Starts at 0.8; adds 0.1 if deletions exceed additions and 0.1 if the PR is merged, capped at 1.0. |
+| **Base** | **Priority** | Scores 1.0 when a PR label contains priority, high, critical, or urgent; otherwise scores 0.4. |
+| **Base** | **Weights** | The five metrics use repository-specific weights when configured; otherwise each defaults to 0.2. |
+| **Incentive** | **Reputation (1.5x cap)** | Based only on Proof-of-Build-verified eligible PRs; combines accepted PR count, average review score, historical impact, and consistency, then applies logarithmic normalization and a multiplier capped at 1.5. |
+| **Stability** | **Spam Penalty** | For (k > 1) timestamps, applies `1 / (1 + 0.1 * (k - 1))`; multiplies by 0.8 when the last two timestamps supplied are less than 10 minutes apart. Rounded to four decimals. |
 
 #### 4. The Math Behind the Meritocracy
 
-The final score for any contribution $i$ is calculated as:
-$$FinalScore_i = \left( \sum w_n \cdot Metric_{ni} \right) \times \left( 1 + \lambda \cdot \log(Reputation_i + 1) \right) \times Penalty_{spam}$$
+The final PR score is calculated as:
 
-This dual-layered approach balances objective PR metrics with long-term ecosystem health.
+$$
+FinalScore = round(BaseScore \times ReputationMultiplier \times SpamPenalty, 4)
+$$
 
+Only Proof-of-Build-verified PRs from registered repositories enter scoring or reputation calculations. The base score is the repository-weighted sum of impact, complexity, quality, review, and priority (default weight 0.2 each). The reputation value is calculated from eligible PR history using configurable coefficients (defaults: 10, 25, 30, and 20), normalized as max(0, log(R + 1) / log(501)), and converted to a multiplier capped at 1.5. With zero or one timestamp the spam penalty is 1.0; otherwise the count penalty is applied, with the additional 0.8 factor when the last two timestamps supplied are less than 10 minutes apart. The final score is rounded to four decimals. Each PR score is multiplied by 20 and rounded to one decimal to produce contribution points; the accumulated contributor score is rounded to one decimal and capped at 100.
 
 ### Decentralized Identity
 
@@ -311,6 +331,8 @@ The backend exposes the following primary endpoints:
 | `GET` | `/health` | Health check endpoint |
 
 Additional routes are available under `/api/contribution`, `/api/kinetic`, `/api/org`, and `/api/webhook` for contribution scoring, kinetic mechanism queries, organization repository management, and GitHub webhook processing, respectively.
+
+**Authentication.** Endpoints marked "JWT required" expect `Authorization: Bearer <token>`. GitHub login issues the token, which is valid for 7 days and is not refreshed, so log in again for a new one. A missing, expired or invalid token gets `401`. A valid token without the required role gets `403`.
 
 ---
 
