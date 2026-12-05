@@ -216,7 +216,7 @@ describe('issueToken', () => {
 describe('protected routes', () => {
     // Every route that needs a token. A route that loses its protection fails here.
     const PROTECTED = {
-        auth: ['GET /me', 'POST /register-did', 'GET /did-resolve/self', 'PUT /wallet'],
+        auth: ['GET /me', 'POST /register-did', 'GET /keys', 'PUT /keys/rotate', 'POST /keys/revoke', 'GET /did-resolve/self', 'PUT /wallet'],
         contribution: ['GET /me'],
         repo: [
             'GET /contributors',

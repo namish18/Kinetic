@@ -16,6 +16,15 @@ const userSchema = new mongoose.Schema({
     // Example:  did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK
     did: { type: String, unique: true, sparse: true },
 
+    // Public-key lifecycle metadata only. Private keys are never stored by the server.
+    identityKeyHistory: [{
+        did: { type: String, required: true },
+        status: { type: String, enum: ['active', 'rotated', 'revoked'], required: true },
+        createdAt: { type: Date, default: Date.now },
+        endedAt: { type: Date, default: null },
+        replacedBy: { type: String, default: null }
+    }],
+
     // CID returned by @web3-storage/w3up-client (Storacha / Protocol Labs)
     // Points to the identity document JSON on IPFS
     ipfsCID: { type: String },

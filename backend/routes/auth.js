@@ -1,5 +1,6 @@
 import express from 'express';
 import passport from 'passport';
+import jwt from 'jsonwebtoken';
 import { authenticateToken, issueToken } from '../middleware/auth.js';
 import User from '../models/User.js';
 import {
@@ -133,7 +134,23 @@ router.post('/register-did', authenticateToken, validateRegisterDID, async (req,
         // Upload identity document to IPFS via Helia
         const ipfsCID = await uploadToIPFS(identityDoc);
 
-        // Update MongoDB record
+        // Prevent a new-key registration from bypassing the signed rotation flow.
+        if (user.did && user.did !== didString) {
+            return res.status(409).json({
+                success: false,
+                error: 'An active DID already exists. Use the signed key rotation endpoint.'
+            });
+        }
+        const history = user.identityKeyHistory || [];
+        if (history.some((entry) => entry.did === didString && entry.status === 'revoked')) {
+            return res.status(409).json({ success: false, error: 'A revoked DID cannot be registered again.' });
+        }
+
+        // Update MongoDB record with public-key lifecycle metadata only.
+        if (!history.some((entry) => entry.did === didString)) {
+            history.push({ did: didString, status: 'active', createdAt: new Date() });
+        }
+        user.identityKeyHistory = history;
         user.did = didString;
         user.ipfsCID = ipfsCID;
         user.didDocument = identityDoc;
@@ -168,6 +185,109 @@ router.post('/register-did', authenticateToken, validateRegisterDID, async (req,
         }
         console.error('Error registering contributor DID:', error);
         res.status(500).json({ error: 'Server error during DID registration' });
+    }
+});
+
+
+function isFreshKeyTimestamp(timestamp) {
+    return Number.isSafeInteger(timestamp) && Math.abs(Date.now() - timestamp) <= 5 * 60 * 1000;
+}
+
+function keyManagementMessage(action, currentDid, nextDid, timestamp) {
+    return 'kinetic:key-management:' + action + ':' + currentDid + ':' + (nextDid || '-') + ':' + timestamp;
+}
+
+// Public key lifecycle metadata only; private keys never reach this endpoint.
+router.get('/keys', authenticateToken, async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id).select('did identityKeyHistory');
+        if (!user) return res.status(404).json({ error: 'User not found' });
+        res.json({ success: true, activeDid: user.did || null, keys: user.identityKeyHistory || [] });
+    } catch (error) {
+        console.error('Error reading identity key history:', error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// Both the active key and replacement key must authorize a short-lived challenge.
+router.put('/keys/rotate', authenticateToken, async (req, res) => {
+    try {
+        const { publicKey, timestamp, signature, newKeySignature } = req.body || {};
+        if (typeof publicKey !== 'string' || !/^(?:0x)?[0-9a-f]{64}$/i.test(publicKey) ||
+            !isFreshKeyTimestamp(timestamp) || typeof signature !== 'string' ||
+            typeof newKeySignature !== 'string') {
+            return res.status(400).json({ error: 'A valid Ed25519 public key, fresh timestamp, and both key signatures are required.' });
+        }
+        const user = await User.findById(req.user.id);
+        if (!user) return res.status(404).json({ error: 'User not found' });
+        if (!user.did) return res.status(409).json({ error: 'No active DID key is registered.' });
+
+        const next = buildDIDFromPublicKey(publicKey);
+        if (next.didString === user.did) return res.status(409).json({ error: 'The replacement key must be different.' });
+        const message = keyManagementMessage('rotate', user.did, next.didString, timestamp);
+        if (!verifyContributorSignature({ publicKey: didKeyToPublicKey(user.did), signature, message }) ||
+            !verifyContributorSignature({ publicKey, signature: newKeySignature, message })) {
+            return res.status(401).json({ error: 'Key rotation proof failed. Both current and replacement keys must authorize this operation.' });
+        }
+
+        const previousDid = user.did;
+        const history = user.identityKeyHistory || [];
+        const current = history.find((entry) => entry.did === previousDid && entry.status === 'active');
+        if (current) {
+            current.status = 'rotated';
+            current.endedAt = new Date();
+            current.replacedBy = next.didString;
+        } else {
+            history.push({ did: previousDid, status: 'rotated', endedAt: new Date(), replacedBy: next.didString });
+        }
+        history.push({ did: next.didString, status: 'active', createdAt: new Date() });
+        const identityDoc = buildIdentityDocument(user, next.didString, next.didDocument, user.wallet);
+        const ipfsCID = await uploadToIPFS(identityDoc);
+        user.did = next.didString;
+        user.didDocument = identityDoc;
+        user.ipfsCID = ipfsCID;
+        user.identityKeyHistory = history;
+        await user.save();
+        res.json({ success: true, did: user.did, ipfsCID, message: 'Contributor key rotated. Previous public key marked as rotated.' });
+    } catch (error) {
+        if (error.code === 11000) return res.status(409).json({ error: 'This DID is already registered to another account.' });
+        console.error('Error rotating contributor key:', error);
+        res.status(500).json({ error: 'Server error during key rotation' });
+    }
+});
+
+// Revoke the active DID after proof of possession. This cannot erase copies on user devices.
+router.post('/keys/revoke', authenticateToken, async (req, res) => {
+    try {
+        const { timestamp, signature } = req.body || {};
+        if (!isFreshKeyTimestamp(timestamp) || typeof signature !== 'string') {
+            return res.status(400).json({ error: 'A fresh timestamp and key signature are required.' });
+        }
+        const user = await User.findById(req.user.id);
+        if (!user) return res.status(404).json({ error: 'User not found' });
+        if (!user.did) return res.status(409).json({ error: 'No active DID key is registered.' });
+        const currentDid = user.did;
+        const message = keyManagementMessage('revoke', currentDid, null, timestamp);
+        if (!verifyContributorSignature({ publicKey: didKeyToPublicKey(currentDid), signature, message })) {
+            return res.status(401).json({ error: 'Key revocation proof failed.' });
+        }
+        const history = user.identityKeyHistory || [];
+        const current = history.find((entry) => entry.did === currentDid && entry.status === 'active');
+        if (current) {
+            current.status = 'revoked';
+            current.endedAt = new Date();
+        } else {
+            history.push({ did: currentDid, status: 'revoked', endedAt: new Date() });
+        }
+        user.did = undefined;
+        user.ipfsCID = null;
+        user.didDocument = null;
+        user.identityKeyHistory = history;
+        await user.save();
+        res.json({ success: true, revokedDid: currentDid, message: 'Active DID key revoked.' });
+    } catch (error) {
+        console.error('Error revoking contributor key:', error);
+        res.status(500).json({ error: 'Server error during key revocation' });
     }
 });
 
