@@ -21,13 +21,20 @@ import webhookRoutes from './routes/webhook.js';
 
 import { stopHelia } from './services/didService.js';
 import { ensureAlgorithmVersion } from './services/contributionService.js';
+import { startRepositorySyncScheduler } from './services/repositorySyncScheduler.js';
 
 // Environment variables are loaded and validated by config/loadEnv.js.
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-connectDB();
+let stopRepositorySync = () => {};
+
+connectDB().then(() => {
+    if (process.env.NODE_ENV !== 'test') {
+        stopRepositorySync = startRepositorySyncScheduler();
+    }
+});
 
 // Seed the active scoring algorithm version.
 ensureAlgorithmVersion()
@@ -118,6 +125,7 @@ if (process.env.NODE_ENV !== 'test') {
 // Graceful shutdown
 async function shutdown(signal) {
     console.log(`\n${signal} received — shutting down gracefully...`);
+    stopRepositorySync();
     await stopHelia();
     process.exit(0);
 }
