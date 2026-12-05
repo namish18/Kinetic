@@ -1,4 +1,3 @@
-
 import mongoose from 'mongoose';
 
 const eligibilitySchema = new mongoose.Schema({
@@ -48,6 +47,8 @@ const fundingEpochSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.Mixed,
         default: null
     },
+    // Set atomically with activation to make the configuration immutable.
+    configurationLockedAt: { type: Date, default: null },
     activatedAt: { type: Date, default: null },
     finalizedAt: { type: Date, default: null },
     finalizationSnapshot: {
