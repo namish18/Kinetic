@@ -1,5 +1,5 @@
-import FungibleToken from 0x9a0766d93b6608b7
-import FlowToken from 0x7e60df042a9c0868
+import "FungibleToken"
+import "FlowToken"
 
 access(all) contract KineticPayout {
 
@@ -50,8 +50,10 @@ access(all) contract KineticPayout {
         access(all) var nextPayoutId: UInt64
         access(all) var authorizedSigners: [Address]
         access(all) var requiredApprovals: Int
+        access(contract) let administrator: Address
         
-        init(signers: [Address]) {
+        init(administrator: Address, signers: [Address]) {
+            self.administrator = administrator
             self.vault <- FlowToken.createEmptyVault(vaultType: Type<@FlowToken.Vault>())
             self.payouts = {}
             self.nextPayoutId = 1
@@ -65,13 +67,31 @@ access(all) contract KineticPayout {
             emit DepositReceived(amount: amount)
         }
 
-        access(all) fun addAuthorizedSigner(signer: Address) {
+        access(all) fun addAuthorizedSigner(
+            signer: Address,
+            admin: auth(BorrowValue) &Account
+        ) {
+            pre {
+                admin.address == self.administrator:
+                    "Unauthorized: only the treasury administrator can add signers"
+            }
+
             if !self.authorizedSigners.contains(signer) {
                 self.authorizedSigners.append(signer)
             }
         }
 
-        access(all) fun setRequiredApprovals(count: Int) {
+        access(all) fun setRequiredApprovals(
+            count: Int,
+            admin: auth(BorrowValue) &Account
+        ) {
+            pre {
+                admin.address == self.administrator:
+                    "Unauthorized: only the treasury administrator can change approval requirements"
+                count > 0:
+                    "Required approvals must be greater than zero"
+            }
+
             self.requiredApprovals = count
         }
 
@@ -91,7 +111,23 @@ access(all) contract KineticPayout {
             return self.requiredApprovals
         }
 
-        access(all) fun submitPayout(amounts: {Address: UFix64}): UInt64 {
+        access(all) fun submitPayout(
+            amounts: {Address: UFix64},
+            proposer: auth(BorrowValue) &Account
+        ): UInt64 {
+            pre {
+                self.authorizedSigners.contains(proposer.address):
+                    "Unauthorized: proposer is not an authorized treasury signer"
+                amounts.length > 0:
+                    "Payout proposal must contain at least one recipient"
+            }
+
+            for address in amounts.keys {
+                if amounts[address]! <= 0.0 {
+                    panic("Payout amounts must be greater than zero")
+                }
+            }
+
             let record = PayoutRecord(id: self.nextPayoutId, amounts: amounts)
             self.payouts[self.nextPayoutId] = record
             emit PayoutProposed(id: self.nextPayoutId, totalAmount: record.totalAmount)
@@ -99,30 +135,36 @@ access(all) contract KineticPayout {
             return record.id
         }
 
-        access(all) fun approvePayout(id: UInt64, signer: Address) {
+        access(all) fun approvePayout(
+            id: UInt64,
+            signer: auth(BorrowValue) &Account
+        ) {
             pre {
                 self.payouts[id] != nil: "Payout ID not found"
-                !self.payouts[id]!.isExecuted(): "Already executed"
-                self.authorizedSigners.contains(signer): "Not an authorized signer"
+                self.payouts[id]?.isExecuted() == false: "Already executed"
+                self.authorizedSigners.contains(signer.address): "Not an authorized signer"
             }
-            
+
+            let signerAddress = signer.address
             let record = self.payouts[id]!
-            if !record.approvals.contains(signer) {
-                record.approvals.append(signer)
+
+            if !record.approvals.contains(signerAddress) {
+                record.approvals.append(signerAddress)
                 self.payouts[id] = record
-                emit PayoutApproved(id: id, signer: signer)
+                emit PayoutApproved(id: id, signer: signerAddress)
             }
         }
 
         access(all) fun executePayout(id: UInt64) {
             pre {
                 self.payouts[id] != nil: "Payout ID not found"
-                !self.payouts[id]!.isExecuted(): "Already executed"
-                self.payouts[id]!.approvals.length >= self.requiredApprovals: "Not enough approvals"
-                self.vault.balance >= self.payouts[id]!.totalAmount: "Insufficient balance"
+                self.payouts[id]?.isExecuted() == false: "Already executed"
+                (self.payouts[id]?.approvals?.length ?? 0) >= self.requiredApprovals: "Not enough approvals"
+                self.vault.balance >= (self.payouts[id]?.totalAmount ?? 0.0): "Insufficient balance"
             }
-            
+
             let record = self.payouts[id]!
+
             for address in record.amounts.keys {
                 let amount = record.amounts[address]!
                 let receiver = getAccount(address).capabilities.get<&{FungibleToken.Receiver}>(/public/flowTokenReceiver)
@@ -143,7 +185,10 @@ access(all) contract KineticPayout {
 
     init() {
         let signers: [Address] = [self.account.address]
-        let treasury <- create OrgTreasury(signers: signers)
+        let treasury <- create OrgTreasury(
+            administrator: self.account.address,
+            signers: signers
+        )
         
         self.account.storage.save(<-treasury, to: /storage/OrgTreasury)
         
