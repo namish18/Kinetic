@@ -12,10 +12,7 @@ import {
     toFlowUnits,
 } from '../services/payoutAllocationService.js';
 import { decryptGitHubToken } from '../services/githubTokenService.js';
-import {
-    normalizeGitHubRepository,
-    verifyRepositoryAdminAccess,
-} from '../services/githubRepositoryAccessService.js';
+import { verifyRepositoryAdminAccess } from '../services/githubRepositoryAccessService.js';
 import { computeOrgContributors, DEFAULT_REPUTATION_WEIGHTS } from '../services/contributionService.js';
 import {
     createFundingPool,
@@ -39,8 +36,7 @@ import {
     validateRepoIdParam,
     validateUpdateBranches,
     validateRepoConfig,
-    sendValidationError,
-    normalizeRepoName
+    sendValidationError
 } from '../middleware/validate.js';
 
 const router = express.Router();
