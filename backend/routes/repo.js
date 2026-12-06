@@ -1,4 +1,8 @@
 import express from 'express';
+ feat/107-funding-allocation-formula
+
+
+
 import { authenticateToken } from '../middleware/auth.js';
 import { requireRole, organizationOwnsRepository } from '../middleware/authorization.js';
 import User from '../models/User.js';
@@ -11,26 +15,42 @@ import {
     toFlowUnits,
 } from '../services/payoutAllocationService.js';
 import { decryptGitHubToken } from '../services/githubTokenService.js';
+feat/107-funding-allocation-formula
 import {
     normalizeGitHubRepository,
     verifyRepositoryAdminAccess,
 } from '../services/githubRepositoryAccessService.js';
 import { computeOrgContributors, DEFAULT_REPUTATION_WEIGHTS } from '../services/contributionService.js';
+
+import { verifyRepositoryAdminAccess } from '../services/githubRepositoryAccessService.js';
+import { computeOrgContributors, DEFAULT_REPUTATION_WEIGHTS } from '../services/contributionService.js';
+import {
+    createFundingPool,
+    depositToPool,
+    updatePoolStatus,
+    getOrgPools,
+    reservePoolFunds,
+    settlePoolReservation
+} from '../services/fundingPoolService.js';
+import {
+    indexOrganizationRepositories,
+    getOrgIndexedContributions
+} from '../services/multiRepoIndexer.js';
 import {
     DEFAULT_SCORING_WEIGHTS,
     mergeScoringWeights,
     validateScoringWeights
 } from '../config/scoringWeights.js';
-
+ feat/107-funding-allocation-formula
 import {
     validateAddRepository,
     validateRepoIdParam,
     validateUpdateBranches,
     validateRepoConfig,
-    sendValidationError,
-    normalizeRepoName
+    sendValidationError
 } from '../middleware/validate.js';
 
+ feat/107-funding-allocation-formula
 import {
     createFundingPool,
     depositToPool,
@@ -190,6 +210,20 @@ router.post('/repositories', authenticateToken, requireRole('organization'), val
 });
 
 /**
+ * POST /api/org/repositories/index
+ * Trigger centralized multi-repository contribution indexing across all registered repos.
+ * NOTE: declared before any "/repositories/:repoId/..." route so "index" is never read as a repoId.
+ */
+router.post('/repositories/index', authenticateToken, requireRole('organization'), async (req, res) => {
+    try {
+        const summary = await indexOrganizationRepositories(req.user.id, process.env.GITHUB_PAT);
+        res.json({ success: true, summary });
+    } catch (error) {
+        res.status(500).json({ error: 'Multi-repo indexing failed', message: error.message });
+    }
+});
+
+/**
  * GET /api/org/repositories/:repoId/branches
  * Fetch all branches for a repository from GitHub API
  */
@@ -306,12 +340,39 @@ router.put('/repositories/:repoId/config', authenticateToken, requireRole('organ
     }
 });
 
+feat/107-funding-allocation-formula
+
+/**
+ * GET /api/org/contributions/indexed
+ * Fetch indexed contributions across all registered repositories (supports ?repoId= & ?contributor=)
+ */
+router.get('/contributions/indexed', authenticateToken, requireRole('organization'), async (req, res) => {
+    try {
+        const { repoId, contributor } = req.query;
+        const contributions = await getOrgIndexedContributions(req.user.id, {
+            repoId,
+            contributorUsername: contributor
+        });
+        res.json({ success: true, count: contributions.length, contributions });
+    } catch (error) {
+        res.status(500).json({ error: 'Server error', message: error.message });
+    }
+});
+
+// ============================================================================
+// ORGANIZATION FUNDING POOL MANAGEMENT ROUTES
+// ============================================================================
+
+
 /**
  * POST /api/org/payout/propose
  * Calculate proportional allocations against configured repository pools
  * and the live Flow treasury balance, then submit per-wallet proposals.
  */
+feat/107-funding-allocation-formula
 // Organization funding pool management
+
+
 router.post('/pools', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const { name, description, assetType } = req.body;
@@ -328,6 +389,13 @@ router.post('/pools', authenticateToken, requireRole('organization'), async (req
     }
 });
 
+ feat/107-funding-allocation-formula
+
+/**
+ * POST /api/org/pools/:poolId/deposit
+ * Deposit funds into an organization funding pool
+ */
+ 
 router.post('/pools/:poolId/deposit', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const { amount, txHash } = req.body;
@@ -344,6 +412,13 @@ router.post('/pools/:poolId/deposit', authenticateToken, requireRole('organizati
     }
 });
 
+feat/107-funding-allocation-formula
+
+/**
+ * GET /api/org/pools
+ * List all funding pools and aggregated treasury balances for the organization
+ */
+
 router.get('/pools', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const data = await getOrgPools(req.user.id);
@@ -353,6 +428,12 @@ router.get('/pools', authenticateToken, requireRole('organization'), async (req,
     }
 });
 
+ feat/107-funding-allocation-formula
+/**
+ * PATCH /api/org/pools/:poolId
+ * Update funding pool lifecycle status (active | paused | closed)
+ */
+ 
 router.patch('/pools/:poolId', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const { status } = req.body;
@@ -367,6 +448,7 @@ router.patch('/pools/:poolId', authenticateToken, requireRole('organization'), a
         res.status(400).json({ error: error.message });
     }
 });
+ feat/107-funding-allocation-formula
 
 // Multi-repository contribution indexing
 router.post('/repositories/index', authenticateToken, requireRole('organization'), async (req, res) => {
@@ -393,6 +475,25 @@ router.get('/contributions/indexed', authenticateToken, requireRole('organizatio
 
 router.post('/payout/propose', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
+
+
+// ============================================================================
+// PAYOUT PROPOSAL ROUTE (ALLOCATION BASED, OPTIONALLY BACKED BY A FUNDING POOL)
+// ============================================================================
+
+/**
+ * POST /api/org/payout/propose
+ * Calculate proportional allocations against configured repository pools
+ * and the live Flow treasury balance, then submit per-wallet proposals.
+ *
+ * Optional body: { poolId, epochId }
+ * When poolId is given, each wallet's amount is reserved from that funding pool
+ * before the Flow proposal is submitted, then settled (committed on success,
+ * released on failure). Without poolId the behavior is unchanged.
+ */
+router.post('/payout/propose', authenticateToken, requireRole('organization'), async (req, res) => {
+    try {
+        const { poolId, epochId = 'epoch-default' } = req.body || {};
         const organization = await User.findById(req.user.id);
         if (!organization) return res.status(404).json({ error: "Organization account not found" });
         if (organization.role !== "organization") {
@@ -455,7 +556,50 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
         const results = [];
         for (const entry of byWallet.values()) {
             const amount = formatFlowUnits(entry.amountUnits);
+            const referenceId = `${epochId}:${entry.wallet}`;
+
+            // Reserve funds from the organization funding pool (only when a pool is selected).
+            if (poolId) {
+                try {
+                    await reservePoolFunds({
+                        poolId,
+                        orgId: req.user.id,
+                        amount: Number(amount),
+                        referenceId
+                    });
+                } catch (poolError) {
+                    results.push({
+                        payoutId: null,
+                        wallet: entry.wallet,
+                        usernames: entry.usernames,
+                        amount,
+                        txResult: { success: false, error: poolError.message },
+                        poolStatus: 'pool_insufficient',
+                    });
+                    continue;
+                }
+            }
+
             const txResult = await proposePayout(entry.wallet, Number(amount));
+
+            // Commit the reservation on success, release it on failure.
+            let poolStatus;
+            if (poolId) {
+                try {
+                    await settlePoolReservation({
+                        poolId,
+                        orgId: req.user.id,
+                        amount: Number(amount),
+                        referenceId,
+                        success: Boolean(txResult?.success)
+                    });
+                    poolStatus = txResult?.success ? 'settled' : 'released';
+                } catch (settleError) {
+                    console.error(`Funding pool settlement failed for ${referenceId}:`, settleError.message);
+                    poolStatus = 'settlement_failed';
+                }
+            }
+
             const payoutEvent = (txResult?.details?.events || []).find(event =>
                 String(event.type || "").endsWith(".PayoutProposed")
             );
@@ -466,6 +610,7 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
                 usernames: entry.usernames,
                 amount,
                 txResult,
+                ...(poolStatus ? { poolStatus } : {}),
             });
         }
 
@@ -488,12 +633,24 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
     }
 });
 
+ feat/107-funding-allocation-formula
 // The old endpoint name implied that it executed transfers. Keep it explicit
 // that proposals must now be created first and executed through the lifecycle API.
+
+/**
+ * POST /api/org/payout/execute
+ * The old endpoint name implied that it executed transfers. Keep it explicit
+ * that proposals must now be created first and executed through the lifecycle API.
+ */
+
 router.post('/payout/execute', authenticateToken, requireRole('organization'), (req, res) => {
     return res.status(400).json({
         error: "This endpoint no longer creates or executes payouts. Use POST /api/org/payout/propose to create proposals.",
     });
 });
 
+ feat/107-funding-allocation-formula
 export default router;
+
+export default router;
+
