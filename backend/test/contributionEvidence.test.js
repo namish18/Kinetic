@@ -1,5 +1,11 @@
-
+﻿
 import test from 'node:test';
+import {
+    CURRENT_EVIDENCE_SCHEMA_VERSION,
+    SUPPORTED_EVIDENCE_SCHEMA_VERSIONS,
+    isSupportedEvidenceSchemaVersion,
+    validateEvidencePayload
+} from '../services/evidenceSchemaRegistry.js';
 import assert from 'node:assert/strict';
 
 import {
@@ -285,5 +291,74 @@ test('rejects invalid evidence hash format', async () => {
     });
 
     assert.equal(result.status, 'invalid_evidence');
+    assert.equal(result.verified, false);
+});
+
+// 12. The registry exposes supported schema versions.
+test('registers and validates supported evidence schema versions', () => {
+    assert.equal(CURRENT_EVIDENCE_SCHEMA_VERSION, 1);
+    assert.deepEqual(SUPPORTED_EVIDENCE_SCHEMA_VERSIONS, [1]);
+    assert.equal(isSupportedEvidenceSchemaVersion(1), true);
+    assert.equal(isSupportedEvidenceSchemaVersion(2), false);
+    assert.equal(isSupportedEvidenceSchemaVersion('1'), false);
+});
+
+// 13. Schema validation rejects malformed version 1 payloads.
+test('rejects malformed version 1 evidence payloads', () => {
+    const validPayload = {
+        ...createPayload(),
+        schemaVersion: 1
+    };
+
+    assert.deepEqual(
+        validateEvidencePayload(validPayload, 1),
+        { valid: true, error: null }
+    );
+
+    assert.equal(
+        validateEvidencePayload(
+            { ...validPayload, scoringInputs: [] },
+            1
+        ).valid,
+        false
+    );
+
+    assert.equal(
+        validateEvidencePayload(validPayload, 2).valid,
+        false
+    );
+});
+
+// 14. Verification rejects evidence with an unsupported schema version.
+test('rejects evidence with an unsupported schema version', async () => {
+    const { EvidenceModel, evidence, scoreRecord } =
+        await createTestEvidence();
+
+    EvidenceModel.records.get(evidence.reference).schemaVersion = 99;
+    scoreRecord.evidenceSchemaVersion = 99;
+
+    const result = await verifyContributionScore({
+        scoreRecord,
+        EvidenceModel,
+        algorithmRegistry
+    });
+
+    assert.equal(result.status, 'unsupported_evidence_schema');
+    assert.equal(result.verified, false);
+});
+
+// 15. Verification rejects mismatched score and evidence schema versions.
+test('rejects mismatched score and evidence schema versions', async () => {
+    const { EvidenceModel, scoreRecord } = await createTestEvidence();
+
+    scoreRecord.evidenceSchemaVersion = 2;
+
+    const result = await verifyContributionScore({
+        scoreRecord,
+        EvidenceModel,
+        algorithmRegistry
+    });
+
+    assert.equal(result.status, 'unsupported_evidence_schema');
     assert.equal(result.verified, false);
 });

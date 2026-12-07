@@ -1,11 +1,7 @@
 /**
- feature/ecosystem-impact-scoring
  * Kinetic Core Mechanisms
- * Implements: Proof-of-Build (CI/CD Verification), Contribution Signal Evaluation & Quadratic Funding
-
- * Kinetic Core Mechanisms 
- * Implements: Proof-of-Build (CI/CD Verification), Quadratic Funding, & Spam Penalty
- main
+ * Implements: Proof-of-Build (CI/CD Verification), Contribution Signal Evaluation,
+ * Quadratic Funding, Spam Penalty, and Ecosystem Impact.
  */
 
 import { computeContributionScore } from './contributionService.js';
@@ -187,13 +183,12 @@ export function evaluatePrMechanismSignals(pr = {}) {
 }
 
 // ─────────────────────────────────────────────────────────────
- feature/ecosystem-impact-scoring
 // Mechanism 2: Dependency-Weighted Quadratic Funding (DWQF)
 // Distributes funds based on the number of contributors, but
 
+// ─────────────────────────────────────────────────────────────
 // Mechanism 3: Dependency-Weighted Quadratic Funding (DWQF)
-// Distributes funds based on the number of contributors, but 
- main
+// Distributes funds based on the number of contributors, but
 // weighs their votes using their MSTS score (impact) instead of money
 // ─────────────────────────────────────────────────────────────
 
