@@ -77,3 +77,45 @@ test("sums configured repository pools exactly", () => {
 test("formats and parses FLOW values without losing precision", () => {
     assert.equal(formatFlowUnits(toFlowUnits("123.45678901")), "123.45678901");
 });
+
+test("never allocates more than the pool when the pool is smaller than contributor count", () => {
+    const result = calculatePayoutAllocations([
+        { username: "alice", totalScore: 1 },
+        { username: "bob", totalScore: 1 },
+        { username: "carol", totalScore: 1 },
+        { username: "dave", totalScore: 1 },
+    ], "0.00000002");
+
+    assert.equal(result.totalPool, "0.00000002");
+    assert.equal(result.totalAllocated, "0.00000002");
+    assert.deepEqual(result.recipientAllocations, [
+        { username: "alice", amount: "0.00000001" },
+        { username: "bob", amount: "0.00000001" },
+    ]);
+
+    assert.ok(
+        toFlowUnits(result.totalAllocated) <= toFlowUnits(result.totalPool)
+    );
+});
+
+test("produces the same allocations regardless of contributor input order", () => {
+    const contributors = [
+        { username: "carol", totalScore: 17 },
+        { username: "alice", totalScore: 23 },
+        { username: "bob", totalScore: 11 },
+    ];
+
+    const first = calculatePayoutAllocations(contributors, "10");
+    const second = calculatePayoutAllocations([...contributors].reverse(), "10");
+
+    assert.deepEqual(first, second);
+});
+
+test("rejects contributor scores that exceed safe allocation precision", () => {
+    assert.throws(
+        () => calculatePayoutAllocations([
+            { username: "alice", totalScore: Number.MAX_VALUE },
+        ], "10"),
+        /too large/
+    );
+});
