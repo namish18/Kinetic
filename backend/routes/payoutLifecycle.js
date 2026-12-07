@@ -3,6 +3,7 @@ import { authenticateToken } from "../middleware/auth.js";
 import { requireRole } from "../middleware/authorization.js";
 import {
     approvePayout,
+    cancelPayout,
     executePayout,
     getPayout,
     getRequiredApprovals,
@@ -31,6 +32,10 @@ function toResponse(record, requiredApprovals) {
         approvalCount: record.approvals.length,
         requiredApprovals,
         executed: record.executed,
+        cancelled: record.cancelled,
+        proposer: record.proposer,
+        proposedAt: record.proposedAt,
+        approvalTimestamps: record.approvalTimestamps,
     };
 }
 
@@ -53,7 +58,6 @@ router.get("/:payoutId", authenticateToken, requireRole("organization"), async (
 
 router.post("/:payoutId/approve", authenticateToken, requireRole("organization"), async (req, res) => {
     try {
-        if (!(await requireOrganization(req, res))) return;
         if (!isValidPayoutId(req.params.payoutId)) {
             return res.status(400).json({ error: "Payout ID must be a positive integer" });
         }
@@ -92,9 +96,44 @@ router.post("/:payoutId/approve", authenticateToken, requireRole("organization")
     }
 });
 
+router.post("/:payoutId/cancel", authenticateToken, requireRole("organization"), async (req, res) => {
+    try {
+        if (!isValidPayoutId(req.params.payoutId)) {
+            return res.status(400).json({ error: "Payout ID must be a positive integer" });
+        }
+        const [record, threshold] = await Promise.all([
+            getPayout(req.params.payoutId),
+            getRequiredApprovals(),
+        ]);
+        if (!record) return res.status(404).json({ error: "Payout proposal not found" });
+        if (record.executed || record.cancelled) {
+            return res.status(409).json({ error: "Executed or rejected payouts cannot be rejected again" });
+        }
+
+        const transaction = await cancelPayout(req.params.payoutId);
+        const [updated, updatedThreshold] = await Promise.all([
+            getPayout(req.params.payoutId),
+            getRequiredApprovals(),
+        ]);
+        if (!updated || !updated.cancelled) {
+            return res.status(502).json({
+                error: "Rejection transaction sealed but payout state could not be refreshed",
+                transactionId: transaction.transactionId,
+            });
+        }
+        return res.json({
+            success: true,
+            ...toResponse(updated, updatedThreshold),
+            transactionId: transaction.transactionId,
+        });
+    } catch (error) {
+        console.error("Payout rejection error:", error);
+        return res.status(500).json({ error: "Payout rejection failed", message: error.message });
+    }
+});
+
 router.post("/:payoutId/execute", authenticateToken, requireRole("organization"), async (req, res) => {
     try {
-        if (!(await requireOrganization(req, res))) return;
         if (!isValidPayoutId(req.params.payoutId)) {
             return res.status(400).json({ error: "Payout ID must be a positive integer" });
         }

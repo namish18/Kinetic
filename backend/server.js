@@ -17,6 +17,7 @@ import kineticRoutes from './routes/kinetic.js';
 import orgRoutes from './routes/repo.js';
 import fundingEpochRoutes from './routes/fundingEpoch.js';
 import payoutLifecycleRoutes from './routes/payoutLifecycle.js';
+import treasuryAccountingRoutes from './routes/treasuryAccounting.js';
 import webhookRoutes from './routes/webhook.js';
 
 import { stopHelia } from './services/didService.js';
@@ -77,6 +78,7 @@ app.use('/api/contribution', contributionRoutes);
 app.use('/api/kinetic', kineticRoutes);
 app.use('/api/org', orgRoutes);
 app.use('/api/org/payouts', payoutLifecycleRoutes);
+app.use('/api/org/treasury', treasuryAccountingRoutes);
 app.use('/api/webhook', webhookRoutes);
 
 app.get('/health', (req, res) => {

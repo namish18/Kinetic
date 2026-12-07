@@ -14,7 +14,8 @@ function isFiniteNumber(value) {
 // ─────────────────────────────────────────────────────────────
 
 /**
- * Independent reproduction of msts-v2.0.0.
+ * Independent reproduction of the MSTS v2 weighted scoring arithmetic.
+ * v2.1.0 changes the source of the complexity metric, not the weighted formula.
  *
  * The function returns the final persisted PR points,
  * not the intermediate raw score.
@@ -243,5 +244,6 @@ function verifyMstsV2Score(
 
 export const CONTRIBUTION_ALGORITHM_REGISTRY =
     Object.freeze({
-        'msts-v2.0.0': verifyMstsV2Score
+        'msts-v2.0.0': verifyMstsV2Score,
+        'msts-v2.1.0': verifyMstsV2Score
     });

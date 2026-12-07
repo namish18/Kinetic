@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
+﻿import { createHash } from 'node:crypto';
 import { CID } from 'multiformats/cid';
 import ContributionScore from '../models/ContributionScore.js';
+import { pinCID, retrieveFromGateways } from './ipfsPersistenceService.js';
 import {
     assertPublicSafe,
     cleanLogin,
@@ -215,7 +216,18 @@ async function storeWithHelia(evidencePackage) {
     const { getHelia } = await import('./didService.js');
     const { j } = await getHelia();
     const cid = await j.add(evidencePackage);
-    return cid.toString();
+    const cidStr = cid.toString();
+
+    try {
+        const pinResult = await pinCID(cidStr);
+        if (pinResult.status === 'failed') {
+            console.warn('Remote IPFS pinning provider reported a failed evidence pin.');
+        }
+    } catch {
+        console.warn('Remote evidence pinning could not be completed; local storage is retained.');
+    }
+
+    return cidStr;
 }
 
 /**
@@ -236,13 +248,19 @@ export async function storeEvidencePackage(evidencePackage, { store = storeWithH
  */
 export async function getEvidencePackage(cid) {
     if (!isValidCid(cid)) return null;
-    const { getHelia } = await import('./didService.js');
-    const { j } = await getHelia();
+
+    // First try the local Helia blockstore.
     try {
-        return await j.get(CID.parse(cid));
+        const { getHelia } = await import('./didService.js');
+        const { j } = await getHelia();
+        const localResult = await j.get(CID.parse(cid));
+        if (localResult) return localResult;
     } catch {
-        return null;
+        // Continue to public gateways if local retrieval fails.
     }
+
+    // Recover evidence even when this instance does not have the block locally.
+    return retrieveFromGateways(cid);
 }
 
 /**

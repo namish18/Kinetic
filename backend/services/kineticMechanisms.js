@@ -1,10 +1,12 @@
 /**
- * Kinetic Core Mechanisms 
- * Implements: Proof-of-Build (CI/CD Verification), Quadratic Funding, & Spam Penalty
+ * Kinetic Core Mechanisms
+ * Implements: Proof-of-Build (CI/CD Verification), Contribution Signal Evaluation,
+ * Quadratic Funding, Spam Penalty, and Ecosystem Impact.
  */
 
 import { computeContributionScore } from './contributionService.js';
 import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
+import { calculateEcosystemImpactScore } from './impactEvaluator.js';
 
 // ─────────────────────────────────────────────────────────────
 // Mechanism 1: Proof-of-Build (CI/CD Verification)
@@ -108,13 +110,7 @@ export async function verifyProofOfBuild(ownerRepo, runId, token, { expectedShas
     }
     return evidence;
 }
-// Replace comment-count-based review calculation with substantive review evaluation
-const reviewEvaluation = calculateSubstantiveReviewScore({
-    reviews: pr.reviews,
-    reviewComments: pr.reviewComments
-});
 
-const reviewScore = reviewEvaluation.reviewScore;
 // ─────────────────────────────────────────────────────────────
 // Mechanism 2: Anti-Gaming Spam & Velocity Penalty
 // ─────────────────────────────────────────────────────────────
@@ -144,9 +140,44 @@ export function calculateSpamPenalty(prTimestamps = []) {
     return Number(penalty.toFixed(4));
 }
 
+/**
+ * Evaluates substantive review and ecosystem impact signals for a PR payload.
+ *
+ * @param {Object} pr - Pull request payload with reviews, reviewComments, and ecosystem metadata
+ * @returns {Object} Evaluated reviewScore and impactScore
+ */
+export function evaluatePrMechanismSignals(pr = {}) {
+    const reviewEvaluation = calculateSubstantiveReviewScore({
+        reviews: pr.reviews,
+        reviewComments: pr.reviewComments
+    });
+
+    const impactEvaluation = calculateEcosystemImpactScore({
+        dependentReposCount: pr.dependentReposCount,
+        downstreamReferences: pr.downstreamReferences,
+        forkCount: pr.forkCount,
+        internalConsumers: pr.internalConsumers,
+        externalConsumers: pr.externalConsumers,
+        exportedSymbolsChanged: pr.exportedSymbolsChanged,
+        affectedProjectsCount: pr.affectedProjectsCount,
+        touchesPublicApi: pr.touchesPublicApi,
+        files: pr.files,
+        patch: pr.patch,
+        changedFiles: pr.changedFiles,
+        commitsCount: pr.commitsCount
+    });
+
+    return {
+        reviewScore: reviewEvaluation.reviewScore,
+        reviewBreakdown: reviewEvaluation.breakdown,
+        impactScore: impactEvaluation.impactScore,
+        impactBreakdown: impactEvaluation.breakdown
+    };
+}
+
 // ─────────────────────────────────────────────────────────────
 // Mechanism 3: Dependency-Weighted Quadratic Funding (DWQF)
-// Distributes funds based on the number of contributors, but 
+// Distributes funds based on the number of contributors, but
 // weighs their votes using their MSTS score (impact) instead of money
 // ─────────────────────────────────────────────────────────────
 
@@ -154,7 +185,7 @@ export function calculateSpamPenalty(prTimestamps = []) {
  * Calculates Quadratic Funding distribution for a set of projects.
  * Standard QF: Funding = (Sum of square roots of contributions)^2
  * Kinetic QF: Contribution = User MSTS Score (Impact) instead of Capital
- * 
+ *
  * @param {number} totalPool - The total funding pool (e.g., $10,000)
  * @param {Array} projects - Array of projects with their voter details
  * @returns {Array} Projects mapped with their allocated funds

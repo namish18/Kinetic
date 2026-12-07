@@ -16,7 +16,8 @@
 
 import ContributionEvent from '../models/ContributionEvent.js';
 import ContributionSyncState from '../models/ContributionSyncState.js';
-import { fetchAllSearchResults, fetchPRDetails, fetchPRReviewsBatch } from './githubSearch.js';
+import { fetchAllSearchResults, fetchPRDetails, fetchPRFilesBatch, fetchPRReviewsBatch } from './githubSearch.js';
+import { analyzeContributionComplexity } from './complexityAnalyzer.js';
 import { normalizeReviews } from './reviewAttribution.js';
 import { classifyContribution } from './contributionType.js';
 
@@ -77,7 +78,7 @@ export function eventFromSearchItem(item, now = new Date()) {
 /**
  * Index fields taken from a full PR object (GET /repos/:o/:r/pulls/:n).
  */
-export function detailsFromPR(pr, now = new Date(), reviewData = null) {
+export function detailsFromPR(pr, now = new Date(), reviewData = null, complexityFiles = null) {
     const details = {
         ...(pr.base?.repo?.full_name && { repo: pr.base.repo.full_name }),
         createdAt: pr.created_at ? new Date(pr.created_at) : null,
@@ -92,7 +93,13 @@ export function detailsFromPR(pr, now = new Date(), reviewData = null) {
             comments: pr.comments || 0,
             reviewComments: pr.review_comments || 0,
             merged: pr.merged === true,
-            labels: (pr.labels || []).map(l => l.name)
+            labels: (pr.labels || []).map(l => l.name),
+            ...(Array.isArray(complexityFiles) && {
+                complexityAnalysis: analyzeContributionComplexity(complexityFiles, {
+                    additions: pr.additions || 0,
+                    deletions: pr.deletions || 0
+                })
+            })
         },
         ...classifyContribution(pr),
         detailsFetchedAt: now
@@ -148,6 +155,7 @@ export function toPRShape(event) {
         review_comments: s.reviewComments,
         merged: s.merged,
         labels: (s.labels || []).map(name => ({ name })),
+        complexityAnalysis: s.complexityAnalysis || null,
         reviews: event.reviews || [],
         reviewers: event.reviewers || [],
         substantiveReviewers: event.substantiveReviewers || [],
@@ -234,6 +242,16 @@ export function missingContributionType(event) {
     return Boolean(event.detailsFetchedAt) && !event.contributionType;
 }
 
+/** Existing indexed PRs are refreshed once to populate structural complexity evidence. */
+export function missingComplexityAnalysis(event, now = new Date()) {
+    const mergedAt = event.mergedAt ? new Date(event.mergedAt).getTime() : 0;
+    const withinRefreshWindow = mergedAt >= now.getTime() - DETAIL_REFRESH_DAYS * DAY_MS;
+    return Boolean(event.detailsFetchedAt) &&
+        Boolean(event.stats) &&
+        !event.stats.complexityAnalysis &&
+        withinRefreshWindow;
+}
+
 /**
  * True when an event in a registered repo has no details yet, has details
  * without merge attribution or createdAt (fetched once more to backfill
@@ -242,7 +260,7 @@ export function missingContributionType(event) {
  */
 export function needsDetails(event, registeredKeys, now = new Date()) {
     if (!registeredKeys.has(event.repoKey)) return false;
-    if (!event.detailsFetchedAt || missingAttribution(event) || missingCreatedAt(event) || missingContributionType(event)) return true;
+    if (!event.detailsFetchedAt || missingAttribution(event) || missingCreatedAt(event) || missingContributionType(event) || missingComplexityAnalysis(event, now)) return true;
     const recentlyMerged = Boolean(event.mergedAt) && new Date(event.mergedAt).getTime() >= now.getTime() - DETAIL_REFRESH_DAYS * DAY_MS;
     const detailsOld = new Date(event.detailsFetchedAt).getTime() <= now.getTime() - DETAIL_REFRESH_MIN_AGE_HOURS * HOUR_MS;
     return recentlyMerged && detailsOld;
@@ -428,7 +446,7 @@ export async function syncIndex({
     if (meta.errors.length === 0) {
         const indexed = await Event
             .find({ ...detailFilter, repoKey: { $in: [...registeredKeys] } })
-            .select('repoKey prNumber apiUrl mergedAt detailsFetchedAt mergedBy createdAt contributionType contributionTypes reviewsFetchedAt reviews')
+            .select('repoKey prNumber apiUrl mergedAt detailsFetchedAt mergedBy createdAt contributionType contributionTypes reviewsFetchedAt reviews stats')
             .lean();
 
         // Independent selection for details and reviews so historical PRs whose
@@ -459,10 +477,24 @@ export async function syncIndex({
                 meta.rateLimitResetAt = details.resetAt;
             }
 
+            const availablePRs = details.prs
+                .map((pr, i) => pr ? { ...pr, url: pr.url || detailTargets[i].apiUrl } : null)
+                .filter(Boolean);
+            const complexityBatch = await fetchPRFilesBatch(availablePRs, headers);
+            meta.detailRequests += complexityBatch.requests;
+            meta.detailErrors += complexityBatch.errors;
+            if (complexityBatch.rateLimited) {
+                meta.rateLimited = true;
+                meta.rateLimitResetAt = complexityBatch.resetAt;
+            }
+
+            let complexityIndex = 0;
             details.prs.forEach((pr, i) => {
                 if (!pr) return;
+                const fileResult = complexityBatch.results[complexityIndex++];
+                const complexityFiles = fileResult && !fileResult.error ? fileResult.files : null;
                 const update = getOrCreateUpdate(detailTargets[i]);
-                Object.assign(update.set, detailsFromPR(pr, now));
+                Object.assign(update.set, detailsFromPR(pr, now, null, complexityFiles));
             });
         }
 

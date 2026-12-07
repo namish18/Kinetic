@@ -33,12 +33,14 @@ The scoring service derives the following values from GitHub PR data:
 | Metric | Implementation |
 |---|---|
 | Impact | \`min(1, ((changed_files * 2) + commits) / 50)\` |
-| Complexity | \`min(1, log(additions + deletions + 1) / log(10001))\` |
+| Complexity | Structural model: 0.10 LOC + 0.35 AST + 0.20 dependencies + 0.20 architecture + 0.15 structural (each signal normalized to [0, 1]) |
 | Quality | Starts at 0.8; add 0.1 when deletions exceed additions and add 0.1 when the PR is merged; cap at 1.0. |
 | Review | \`min(1, (review_comments / 10) + 0.5)\` |
 | Priority | 1.0 if any PR label contains \`priority\`, \`high\`, \`critical\`, or \`urgent\` (case-insensitive); otherwise 0.4. |
 
-The complexity input is the sum of additions and deletions. The logarithmic formula caps the normalized value at 1.0 once the changed-line count reaches the 10,000-line scale.
+The `structural-v1` model uses Acorn AST analysis for JavaScript functions/classes, branches, loops, nesting, imports/exports, async constructs, and error handling. Dependency signals include manifest/lockfile edits and imported packages or internal modules. Architectural scope considers the repository layers touched (for example, data, core services, security, API, and infrastructure). Structural signals include file additions/removals/renames, schema or contract changes, exported declarations, and changed-file spread. LOC contributes only 10% of the full model.
+
+For historical PRs without stored file-level analysis, the metadata fallback is 0.20 LOC + 0.50 changed-files + 0.30 commits, with each input logarithmically normalized. This keeps LOC a minor signal even when AST/file evidence is unavailable. The scoring implementation records the component breakdown with the contribution evidence.
 
 ## Step 3: Anti-Gaming Filters
 

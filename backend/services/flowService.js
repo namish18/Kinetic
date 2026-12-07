@@ -92,7 +92,7 @@ export async function getPayout(payoutId) {
     requireFlowReadConfig();
     const id = String(payoutId);
     if (!/^\d+$/.test(id) || BigInt(id) < 1n) throw new TypeError("Payout ID must be a positive integer");
-    const [record, executed] = await Promise.all([
+    const [record, executed, cancelled] = await Promise.all([
         fcl.query({
             cadence: `
                 import KineticPayout from ${CONTRACT_ADDRESS}
@@ -117,14 +117,42 @@ export async function getPayout(payoutId) {
             `,
             args: (arg, t) => [arg(FLOW_ADDRESS, t.Address), arg(id, t.UInt64)],
         }),
+        fcl.query({
+            cadence: `
+                import KineticPayout from ${CONTRACT_ADDRESS}
+                access(all) fun main(treasuryAccount: Address, id: UInt64): Bool {
+                    let treasury = getAccount(treasuryAccount).capabilities.get<&{KineticPayout.OrgTreasuryPublic}>(/public/OrgTreasuryPublic).borrow()
+                        ?? panic("Could not borrow treasury reference")
+                    let payout = treasury.getPayout(id: id)
+                    if payout == nil { return false }
+                    return payout!.isCancelled()
+                }
+            `,
+            args: (arg, t) => [arg(FLOW_ADDRESS, t.Address), arg(id, t.UInt64)],
+        }),
     ]);
     if (!record) return null;
+    const approvals = Array.isArray(record.approvals)
+        ? record.approvals.map(value => String(unwrap(value)))
+        : [];
+    const approvalTimestamps = Object.fromEntries(
+        Object.entries(record.approvalTimestamps || {}).map(([address, timestamp]) => [
+            address,
+            String(unwrap(timestamp)),
+        ])
+    );
     return {
         id: String(unwrap(record.id)),
-        amounts: record.amounts || {},
+        amounts: Object.fromEntries(
+            Object.entries(record.amounts || {}).map(([address, amount]) => [address, String(unwrap(amount))])
+        ),
         totalAmount: String(unwrap(record.totalAmount)),
-        approvals: Array.isArray(record.approvals) ? record.approvals.map(value => String(unwrap(value))) : [],
+        proposer: String(unwrap(record.proposer)),
+        proposedAt: String(unwrap(record.proposedAt)),
+        approvals,
+        approvalTimestamps,
         executed: Boolean(unwrap(executed)),
+        cancelled: Boolean(unwrap(cancelled)),
     };
 }
 
@@ -187,6 +215,30 @@ export async function executePayout(payoutId) {
                     ?? panic("Signer does not have an OrgTreasury setup in their storage")
             }
             execute { self.treasury.executePayout(id: id) }
+        }
+    `;
+    return mutateAndSeal(cadence, (arg, t) => [arg(id, t.UInt64)]);
+}
+
+/** Reject a proposal and release its reserved treasury balance on-chain. */
+export async function cancelPayout(payoutId) {
+    requireFlowCredentials();
+    const id = String(payoutId);
+    if (!/^\d+$/.test(id) || BigInt(id) < 1n) {
+        throw new TypeError("Payout ID must be a positive integer");
+    }
+    const cadence = `
+        import KineticPayout from ${CONTRACT_ADDRESS}
+        transaction(id: UInt64) {
+            let treasury: &KineticPayout.OrgTreasury
+            prepare(signer: auth(BorrowValue) &Account) {
+                self.treasury = signer.storage.borrow<&KineticPayout.OrgTreasury>(
+                    from: /storage/OrgTreasury
+                ) ?? panic("Signer does not have an OrgTreasury setup in their storage")
+            }
+            execute {
+                self.treasury.cancelPayout(id: id, signer: signer)
+            }
         }
     `;
     return mutateAndSeal(cadence, (arg, t) => [arg(id, t.UInt64)]);
