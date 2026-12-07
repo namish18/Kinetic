@@ -14,6 +14,12 @@ import { calculateEcosystemImpactScore } from './impactEvaluator.js';
 // ─────────────────────────────────────────────────────────────
 
 /**
+ feature/ecosystem-impact-scoring
+ * Verifies a GitHub Actions run to ensure the code actually executes
+ * in a real CI environment, proving it's not a spam repository.
+ *
+ * @param {string} ownerRepo - Format: "username/repo"
+
  * Finds the expected commit a CI run ran on. Expected SHAs may be abbreviated
  * (7-40 hex chars) and match as a prefix of the run's full head SHA.
  *
@@ -44,6 +50,7 @@ export function matchRunCommit(runHeadSha, expectedShas = []) {
  * tied to a commit.
  *
  * @param {string} ownerRepo - Format: "owner/repo"
+ main
  * @param {string|number} runId - The GitHub Actions run ID
  * @param {string} token - GitHub PAT
  * @param {{ expectedShas?: { sha: string, kind: string }[] }} [options]
@@ -174,6 +181,10 @@ export function evaluatePrMechanismSignals(pr = {}) {
         impactBreakdown: impactEvaluation.breakdown
     };
 }
+
+// ─────────────────────────────────────────────────────────────
+// Mechanism 2: Dependency-Weighted Quadratic Funding (DWQF)
+// Distributes funds based on the number of contributors, but
 
 // ─────────────────────────────────────────────────────────────
 // Mechanism 3: Dependency-Weighted Quadratic Funding (DWQF)
