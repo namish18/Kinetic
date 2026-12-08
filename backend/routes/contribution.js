@@ -11,6 +11,13 @@ import { authenticateToken } from '../middleware/auth.js';
 import {
     computeContributionScore
 } from '../services/contributionService.js';
+import {
+    issueContributionCredential,
+    verifyContributionCredential
+} from '../services/verifiableCredentialService.js';
+import ContributionEvidence from '../models/ContributionEvidence.js';
+import VerifiableCredential from '../models/VerifiableCredential.js';
+import User from '../models/User.js';
 
 import {
     validateGithubUsernameParam,
@@ -152,6 +159,90 @@ router.get('/compare', validateCompareUsers, async (req, res) => {
         return res.status(500).json({
             success: false,
             error: 'Comparison failed',
+            message: error.message
+        });
+    }
+});
+
+// POST /api/contribution/credentials/issue
+// Issue and optionally persist a Verifiable Contribution Credential (JWT required).
+router.post('/credentials/issue', authenticateToken, async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id);
+        if (!user || !user.did) {
+            return res.status(400).json({
+                success: false,
+                error: 'Contributor must have a registered DID before issuing a credential.'
+            });
+        }
+
+        const {
+            contribution,
+            evidence,
+            issuerDid,
+            signature,
+            verificationMethod,
+            issuanceDate,
+            credentialId,
+            persist = true
+        } = req.body || {};
+
+        const issued = await issueContributionCredential({
+            contributor: {
+                did: user.did,
+                github: user.github,
+                githubId: user.githubId
+            },
+            contribution,
+            evidence,
+            issuerDid: issuerDid || user.did,
+            signature,
+            verificationMethod,
+            issuanceDate,
+            credentialId,
+            persist: Boolean(persist),
+            CredentialModel: VerifiableCredential,
+            EvidenceModel: ContributionEvidence
+        });
+
+        return res.status(issued.created ? 201 : 200).json({
+            success: true,
+            ...issued
+        });
+    } catch (error) {
+        return res.status(400).json({
+            success: false,
+            error: 'Credential issuance failed',
+            message: error.message
+        });
+    }
+});
+
+// POST /api/contribution/credentials/verify
+// Public endpoint: independently verify a Verifiable Contribution Credential.
+router.post('/credentials/verify', async (req, res) => {
+    try {
+        const {
+            credential,
+            expectedContributorDid = null,
+            expectedEvidence = null
+        } = req.body || {};
+
+        const result = await verifyContributionCredential({
+            credential,
+            expectedContributorDid,
+            expectedEvidence,
+            EvidenceModel: ContributionEvidence
+        });
+
+        return res.status(result.verified ? 200 : 400).json({
+            success: result.verified,
+            ...result
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            error: 'Credential verification failed',
             message: error.message
         });
     }

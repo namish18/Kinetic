@@ -337,6 +337,7 @@ export {
     buildDIDDocument,
     buildDIDFromPublicKey,
     verifyContributorSignature,
+    normalizeToUint8Array,
     buildIdentityDocument,
     uploadToIPFS,
     getFromIPFS,

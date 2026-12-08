@@ -4,6 +4,7 @@ import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
 import User from '../models/User.js';
 import ContributionScore from '../models/ContributionScore.js';
+import ContributionEvidence from '../models/ContributionEvidence.js';
 import ContributionEvent from '../models/ContributionEvent.js';
 import ContributionSyncState from '../models/ContributionSyncState.js';
 import { toPRShape } from '../services/contributionIndex.js';
@@ -55,6 +56,7 @@ function expectedScore() {
 describe('computeContributionScore evidence integration', () => {
     const originals = {};
     let db;          // fake ContributionScore collection (one record)
+    let evidenceRecords;
     let checkRuns;   // what GitHub returns for check runs
     let githubCalls; // URLs requested from GitHub
     let failScoreWrite;
@@ -64,6 +66,7 @@ describe('computeContributionScore evidence integration', () => {
 
     beforeEach(() => {
         db = null;
+        evidenceRecords = new Map();
         githubCalls = [];
         failScoreWrite = false;
         failEvidenceWrite = false;
@@ -79,6 +82,9 @@ describe('computeContributionScore evidence integration', () => {
         originals.eventFind = ContributionEvent.find;
         originals.scoreFindOne = ContributionScore.findOne;
         originals.scoreUpdate = ContributionScore.findOneAndUpdate;
+        originals.evidenceFindOne = ContributionEvidence.findOne;
+        originals.evidenceFindById = ContributionEvidence.findById;
+        originals.evidenceCreate = ContributionEvidence.create;
         originals.fetch = globalThis.fetch;
 
         User.findOne = async () => ({ repositories: [], save: async () => { } });
@@ -98,16 +104,41 @@ describe('computeContributionScore evidence integration', () => {
             select() { return this; },
             lean: async () => (db ? { ...db } : null)
         });
+        ContributionEvidence.findOne = async ({ evidenceHash }) => {
+            return [...evidenceRecords.values()].find(
+                item => item.evidenceHash === evidenceHash
+            ) || null;
+        };
+        ContributionEvidence.create = async document => {
+            const record = {
+                ...document,
+                _id: `evidence-${evidenceRecords.size + 1}`
+            };
+            evidenceRecords.set(String(record._id), record);
+            return record;
+        };
+        ContributionEvidence.findById = id => ({
+            lean: async () => evidenceRecords.get(String(id)) || null
+        });
+
         ContributionScore.findOneAndUpdate = async (_filter, update) => {
-            const set = update.$set;
+            const set = update.$set || {};
+
+            // IPFS metadata updates may modify only the evidence-link fields.
             if ('evidenceCID' in set) {
                 if (failEvidenceWrite) throw new Error('mongo down');
                 if (evidenceLinkResult === 'nomatch' || !db) return null;
                 db = { ...db, ...set };
                 return { ...db };
             }
+
             if (failScoreWrite) throw new Error('mongo down');
-            db = { ...(db || {}), score: set.score, algorithmVersion: set.algorithmVersion };
+
+            // Historical score fields are inserted once and never overwritten.
+            if (!db) {
+                db = { ...update.$setOnInsert };
+            }
+
             return { ...db };
         };
         globalThis.fetch = async (url) => {
@@ -129,6 +160,9 @@ describe('computeContributionScore evidence integration', () => {
         ContributionEvent.find = originals.eventFind;
         ContributionScore.findOne = originals.scoreFindOne;
         ContributionScore.findOneAndUpdate = originals.scoreUpdate;
+        ContributionEvidence.findOne = originals.evidenceFindOne;
+        ContributionEvidence.findById = originals.evidenceFindById;
+        ContributionEvidence.create = originals.evidenceCreate;
         globalThis.fetch = originals.fetch;
     });
 
@@ -152,6 +186,39 @@ describe('computeContributionScore evidence integration', () => {
         assert.equal(db.evidenceCID, await cidFor(JSON.stringify(pkg)));
         assert.equal(db.evidencePending, false);
         assert.ok(!JSON.stringify(pkg).includes('tok'));
+    });
+
+    it('preserves the original score and configuration when recalculated inputs change', async () => {
+        const store = async pkg => cidFor(JSON.stringify(pkg));
+        const originalAdditions = EVENT.stats.additions;
+
+        try {
+            const first = await computeContributionScore('kiran', 'tok', {
+                evidence: { store, logger: silent }
+            });
+
+            const originalScore = db.score;
+            const originalAlgorithmVersion = db.algorithmVersion;
+            const originalConfiguration = structuredClone(db.configurationSnapshot);
+            const originalEvidenceReference = db.evidenceReference;
+
+            // Simulate changed contribution metrics on a later scoring run.
+            EVENT.stats.additions = originalAdditions + 500;
+
+            const second = await computeContributionScore('kiran', 'tok', {
+                evidence: { store, logger: silent }
+            });
+
+            assert.equal(db.score, originalScore);
+            assert.equal(db.algorithmVersion, originalAlgorithmVersion);
+            assert.deepEqual(db.configurationSnapshot, originalConfiguration);
+            assert.equal(db.evidenceReference, originalEvidenceReference);
+            assert.equal(second.prs[0].score, originalScore);
+            assert.equal(second.prs[0].algorithmVersion, originalAlgorithmVersion);
+            assert.equal(second.finalScore, first.finalScore);
+        } finally {
+            EVENT.stats.additions = originalAdditions;
+        }
     });
 
     it('refreshes evidence when CI finishes without the score changing', async () => {

@@ -1,37 +1,17 @@
-﻿/**
+/**
  * Contribution Scoring Service — based on contribution_algo.md
- feature/historical-score-preservation
- * Includes historical score preservation so past evaluations are never silently overwritten
- * when repository weights or scoring parameters change.
- */
-
-import User from '../models/User.js';
-import ContributionScore from '../models/ContributionScore.js';
-
  *
- feature/duplicate-pr-detection
- * Fetches real data from GitHub and computes MSTS scores using:
- * - Evidence-based quality evaluation
- * - Substantive review evaluation
- * - Ecosystem & downstream adoption impact evaluation
- * - Revert/invalidation reassessment and duplicate PR filtering
- */
-
-import User from '../models/User.js';
-import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
-import { calculateEcosystemImpactScore } from './impactEvaluator.js';
-import { calculateEvidenceQualityScore } from './qualityEvaluator.js';
-import { reassessContributionScores } from './revertDetector.js';
-import { filterDuplicateContributions } from './duplicatePrDetector.js';
-
  * This service fetches real data from GitHub and computes a score
  * following the MSTS v2 Final Algorithm specifications.
  */
 
 import User from '../models/User.js';
+import { calculateSubstantiveReviewScore } from './reviewEvaluator.js';
+
 import { calculateSpamPenalty } from './kineticMechanisms.js';
 import AlgorithmVersion from '../models/AlgorithmVersion.js';
 import ContributionScore from '../models/ContributionScore.js';
+import ContributionEvidence from '../models/ContributionEvidence.js';
 import { ensureContributionEvidence, getEvidenceCIDs, evidenceKey } from './evidenceService.js';
 import { createContributionEvidence } from './contributionEvidenceService.js';
 import ContributionEvent from '../models/ContributionEvent.js';
@@ -73,12 +53,9 @@ import {
     repoFullNameFromUrl
 } from './githubSearch.js';
 import { isProofVerified, refreshProofOfBuild, summarizeProof } from './proofOfBuild.js';
- main
- main
 
 const MAX_LINES = 10000;
 const REPUTATION_INFLUENCE_LAMBDA = 0.5;
-export const CURRENT_ALGORITHM_VERSION = 'msts-v2.0';
 
 function parseEnvWeight(val, defaultVal) {
     if (val === undefined || val === '') return defaultVal;
@@ -233,7 +210,7 @@ export async function getContributorReputation(username, token, customWeights = 
 //  Algorithm Versioning
 // ─────────────────────────────────────────────────────────────
 
-export const ALGORITHM_VERSION = 'msts-v2.1.0';
+export const ALGORITHM_VERSION = 'msts-v2.0.0';
 export const ALGORITHM_NAME = 'MSTS Contribution Scoring';
 
 /**
@@ -242,11 +219,6 @@ export const ALGORITHM_NAME = 'MSTS Contribution Scoring';
 export function getAlgorithmConfiguration() {
     return {
         maxLines: MAX_LINES,
-        complexityModel: {
-            version: 'structural-v1',
-            weights: { loc: 0.10, ast: 0.35, dependencies: 0.20, architecture: 0.20, structural: 0.15 },
-            legacyFallback: 'loc-20-files-50-commits-30'
-        },
         reputationInfluenceLambda: REPUTATION_INFLUENCE_LAMBDA,
         reputationMax: 500,
         reputationMultiplierCap: 1.5,
@@ -279,133 +251,34 @@ export async function ensureAlgorithmVersion() {
 }
 
 /**
- * Fetches supplementary PR reviews, inline review comments, and files/patches
- * from GitHub REST API so quality, review, impact, revert, and duplicate evaluators
- * have concrete engineering signals.
- */
-async function fetchEnrichedPRSignals(prData, headers) {
-    const baseUrl = prData.url; // e.g., https://api.github.com/repos/owner/repo/pulls/12
-    if (!baseUrl) return prData;
-
-    try {
-        const [reviewsRes, commentsRes, filesRes] = await Promise.all([
-            fetch(`${baseUrl}/reviews`, { headers }),
-            fetch(`${baseUrl}/comments`, { headers }),
-            fetch(`${baseUrl}/files`, { headers })
-        ]);
-
-        const reviews = reviewsRes.ok ? await reviewsRes.json() : [];
-        const reviewComments = commentsRes.ok ? await commentsRes.json() : [];
-        const files = filesRes.ok ? await filesRes.json() : [];
-
-        const combinedPatch = Array.isArray(files)
-            ? files.map(f => f.patch || '').filter(Boolean).join('\n')
-            : '';
-
-        return {
-            ...prData,
-            reviews: Array.isArray(reviews) ? reviews : [],
-            reviewComments: Array.isArray(reviewComments) ? reviewComments : [],
-            files: Array.isArray(files) ? files : [],
-            patch: prData.patch || combinedPatch
-        };
-    } catch {
-        return prData;
-    }
-}
-
-/**
- * Derives normalized inputs (0.0 to 1.0) for the MSTS algorithm from an enriched GitHub PR object
+ * Derives normalized inputs for the algorithm from a GitHub PR object
  */
 export function extractPRMetrics(pr) {
- feature/historical-score-preservation
-
-    // 1. Complexity: prefer indexed structural analysis; retain the legacy
-    // LOC fallback for historical records and callers without file evidence.
- main
+    // 1. Complexity (log-scaled lines)
     const linesChanged = (pr.additions || 0) + (pr.deletions || 0);
-    const locSignal = Math.min(1.0, Math.log(linesChanged + 1) / Math.log(MAX_LINES + 1));
-    const fileSignal = Math.min(1.0, Math.log((pr.changed_files || 0) + 1) / Math.log(51));
-    const commitSignal = Math.min(1.0, Math.log((pr.commits || 0) + 1) / Math.log(21));
-    // Metadata fallback for older indexed PRs: LOC contributes only 20%.
-    const legacyComplexity = (0.20 * locSignal) + (0.50 * fileSignal) + (0.30 * commitSignal);
-    const complexity = Number.isFinite(pr.complexityAnalysis?.complexity)
-        ? Math.max(0, Math.min(1, pr.complexityAnalysis.complexity))
-        : legacyComplexity;
+    const complexity = Math.min(1.0, Math.log(linesChanged + 1) / Math.log(MAX_LINES + 1));
 
- feature/duplicate-pr-detection
-    // 2. Impact (downstream adoption, dependency usage & broader ecosystem reach)
-    const impactEval = calculateEcosystemImpactScore({
-        dependentReposCount: pr.dependentReposCount || 0,
-        downstreamReferences: pr.downstreamReferences || 0,
-        forkCount: pr.base?.repo?.forks_count ?? pr.forkCount ?? 0,
-        internalConsumers: pr.internalConsumers || 0,
-        externalConsumers: pr.externalConsumers || 0,
-        exportedSymbolsChanged: pr.exportedSymbolsChanged || 0,
-        affectedProjectsCount: pr.affectedProjectsCount || 0,
-        touchesPublicApi: pr.touchesPublicApi,
-        files: pr.files || [],
-        patch: pr.patch || '',
-        changedFiles: pr.changed_files ?? pr.changedFiles ?? 0,
-        commitsCount: pr.commits ?? pr.commitsCount ?? 0
-    });
-    const impact = impactEval.normalized;
-
-    // 3. Quality (evidence-based: tests, review findings, maintainability, defect rate)
-    const qualityEval = calculateEvidenceQualityScore({
-        checks: pr.checks || [],
-        ciStatus: pr.ciStatus || (pr.merge_commit_sha ? 'success' : 'none'),
-        files: pr.files || [],
-        coverageDelta: pr.coverageDelta,
-        reviews: pr.reviews || [],
-        reviewComments: pr.reviewComments || [],
-        lintPassed: pr.lintPassed ?? true,
-        patch: pr.patch || '',
-        postMergeBugs: pr.postMergeBugs || 0,
-        linkedHotfixes: pr.linkedHotfixes || 0,
-        wasReverted: pr.wasReverted || false
-    });
-    const quality = qualityEval.normalized;
-
-    // 4. Review (substantive feedback quality & review decisions vs raw comment count)
-    const reviewEval = calculateSubstantiveReviewScore({
-        reviews: pr.reviews || [],
-        reviewComments: pr.reviewComments || []
-    });
-    // Fallback floor if PR had review_comments count on summary object without detailed array
-    const review = (pr.reviews?.length || pr.reviewComments?.length)
-        ? reviewEval.normalized
-        : Math.min(1.0, ((pr.review_comments || 0) > 0 ? 0.45 : 0.35));
-
+    // 2. Impact (proxied by changed files and commits)
     const impactRaw = ((pr.changed_files || 0) * 2 + (pr.commits || 0)) / 50;
     const impact = Math.min(1.0, impactRaw);
-
- feature/historical-score-preservation
-    let quality = 0.8;
-    if (pr.deletions > pr.additions) quality += 0.1;
-    if (pr.merged === true) quality += 0.1;
 
     // 3. Quality (proxy: based on deletions/refactor ratio)
     let quality = 0.8;
     if (pr.deletions > pr.additions) quality += 0.1; // refactor bonus
     if (pr.merged === true) quality += 0.1; // merge bonus
- main
     quality = Math.min(1.0, quality);
 
+    // 4. Review (proxy based on review comments)
     const reviewRaw = (pr.review_comments || 0) / 10;
     const review = Math.min(1.0, reviewRaw + 0.5);
- main
-
- feature/historical-score-preservation
 
     // 5. Priority (proxy based on repo popularity or labels)
- main
     const hasPriorityLabel = pr.labels && pr.labels.some(l =>
         ['priority', 'high', 'critical', 'urgent'].some(k => l.name.toLowerCase().includes(k))
     );
     const priority = hasPriorityLabel ? 1.0 : 0.4;
 
-    return { impact, complexity, complexityEvidence: pr.complexityAnalysis || null, quality, review, priority };
+    return { impact, complexity, quality, review, priority };
 }
 
 /**
@@ -413,6 +286,7 @@ export function extractPRMetrics(pr) {
  * Integrates MSTS Anti-Gaming, Log-scaled Base Impact, Reputation, and Velocity Penalties.
  */
 export function calculatePRScore(metrics, weights, context = {}) {
+    // Step 1: Anti-Gaming Filters
     if (metrics.quality < 0.3 || metrics.review < 0.3) {
         return { score: 0, reason: "Failed minimum quality threshold" };
     }
@@ -420,12 +294,10 @@ export function calculatePRScore(metrics, weights, context = {}) {
         return { score: 0, reason: "Failed spam / micro PR filter" };
     }
 
+    // Default weights if not provided
     const w = weights || { impact: 0.2, complexity: 0.2, quality: 0.2, review: 0.2, priority: 0.2 };
 
- feature/historical-score-preservation
-
     // Step 2: Base Score (Weighted average of 5 dimensions)
- main
     const baseScore =
         (w.impact * metrics.impact) +
         (w.complexity * metrics.complexity) +
@@ -433,31 +305,20 @@ export function calculatePRScore(metrics, weights, context = {}) {
         (w.review * metrics.review) +
         (w.priority * metrics.priority);
 
- feature/historical-score-preservation
-
     // Step 3: Reputation Multiplier
- main
     const rawReputation = context.reputation || 0;
     const R_max = 500;
     const R_norm = Math.max(0, Math.log(rawReputation + 1) / Math.log(R_max + 1));
 
     let repMult = 1 + (REPUTATION_INFLUENCE_LAMBDA * Math.min(1.0, R_norm));
     repMult = Math.min(1.5, repMult);
- feature/historical-score-preservation
-
-    const finalScore = baseScore * repMult;
-
- feature/duplicate-pr-detection
-
 
     // Step 4: Velocity Spam Penalty
     const prTimestamps = context.timestamps || [];
     const spamPenalty = calculateSpamPenalty(prTimestamps);
- main
 
     // Step 5: Final Score Formula: (Base * Rep) * Penalty
     const finalScore = Number((baseScore * repMult * spamPenalty).toFixed(4));
- main
 
     return {
         score: finalScore,
@@ -468,7 +329,6 @@ export function calculatePRScore(metrics, weights, context = {}) {
 }
 
 /**
- feature/historical-score-preservation
  * Evaluates a single PR while preserving any previously stored historical score.
  * Existing historical records are returned unchanged unless explicitly re-evaluated via opt-in flag.
  */
@@ -478,7 +338,7 @@ export async function getOrCreatePreservedPRScore({
     repoFullName,
     weights,
     context = {},
-    algorithmVersion = CURRENT_ALGORITHM_VERSION,
+    algorithmVersion = ALGORITHM_VERSION,
     forceRecalculate = false,
     store = ContributionScore
 }) {
@@ -527,36 +387,9 @@ export async function getOrCreatePreservedPRScore({
     }
 
     return { record: payload, preserved: false };
-
- feature/duplicate-pr-detection
- * Applies revert/invalidation reassessment and duplicate PR filtering across a list of scored PRs
- * grouped by repository so each repository's history is checked accurately.
- */
-function applyIntegrityFilters(scoredPrRecords = []) {
-    const byRepo = new Map();
-    for (const record of scoredPrRecords) {
-        const list = byRepo.get(record.repo) || [];
-        list.push(record);
-        byRepo.set(record.repo, list);
-    }
-
-    const cleanedRecords = [];
-    for (const repoRecords of byRepo.values()) {
-        const afterReverts = reassessContributionScores(repoRecords);
-        const afterDuplicates = filterDuplicateContributions(afterReverts);
-        cleanedRecords.push(...afterDuplicates);
-    }
-
-    return cleanedRecords;
- main
 }
 
 /**
- * Main function: Fetches real PRs and computes the overall Contribution Score
- feature/historical-score-preservation
- * Preserves historical PR scores across weight or algorithm updates.
-
-
  * Explains how a PR score was calculated. Read-only: it describes the result
  * returned by calculatePRScore and never changes the calculation.
  */
@@ -567,8 +400,7 @@ export function explainPRScore(result, metrics = {}) {
             score: 0,
             zeroed: true,
             reason: result?.reason || 'Score was not calculated',
-            factors: FACTORS.map(name => ({ name, value: metrics[name] ?? null })),
-            complexityBreakdown: metrics.complexityEvidence?.signals || null
+            factors: FACTORS.map(name => ({ name, value: metrics[name] ?? null }))
         };
     }
 
@@ -588,8 +420,7 @@ export function explainPRScore(result, metrics = {}) {
         reputationMultiplier: Number(repMult.toFixed(4)),
         spamPenalty,
         isSpamFlagged: Boolean(result.isSpamFlagged),
-        formula: 'score = baseScore * reputationMultiplier * spamPenalty',
-        complexityBreakdown: used.complexityEvidence?.signals || null
+        formula: 'score = baseScore * reputationMultiplier * spamPenalty'
     };
 }
 
@@ -606,8 +437,6 @@ export function evaluateSinglePRScore(prData, contributorHistory = []) {
 
 /**
  * Main function: Fetches real PRs from GitHub and computes overall Contribution Score
- main
- main
  */
 export async function computeContributionScore(username, token, options = {}) {
     const githubToken = token || process.env.GITHUB_PAT;
@@ -621,40 +450,15 @@ export async function computeContributionScore(username, token, options = {}) {
         const user = await User.findOne({ github: username });
         const userRepos = user?.repositories || [];
 
- feature/historical-score-preservation
-
- feature/duplicate-pr-detection
- main
-        const allOrgUsers = await User.find({ 'repositories.0': { $exists: true } });
-
         // Build a map of all repositories registered on the platform.
         const allOrgUsers = await User.find({
             'repositories.0': { $exists: true }
         });
 
- main
         const registeredRepoMap = {};
 
         for (const orgUser of allOrgUsers) {
             for (const repo of orgUser.repositories) {
- feature/historical-score-preservation
-
- feature/duplicate-pr-detection
- main
-                registeredRepoMap[repo.name] = repo;
-            }
-        }
-
-        const searchQuery = `author:${username} is:pr is:merged updated:>2024-01-01`;
-        const searchRes = await fetch(`https://api.github.com/search/issues?q=${encodeURIComponent(searchQuery)}&per_page=15`, { headers });
-        const searchData = await searchRes.json();
-
-        if (!searchData.items || searchData.items.length === 0) {
-            return { username, finalScore: 0, prs: [], meta: { prCount: 0 } };
-        }
-
-        const rawScoredPrs = [];
-
                 registeredRepoMap[repo.name.toLowerCase()] = repo;
             }
         }
@@ -682,39 +486,6 @@ export async function computeContributionScore(username, token, options = {}) {
         };
         const proofRefresh = await refreshProofOfBuild({ filter: scoringFilter, token: githubToken });
 
- feature/historical-score-preservation
-            const repoFullName = prData.base?.repo?.full_name;
-            if (!repoFullName || !registeredRepoMap[repoFullName]) continue;
-
-            const repoConfig = registeredRepoMap[repoFullName] || userRepos.find(r => r.name === repoFullName);
-            const weights = repoConfig?.weights || null;
-
-            const { record, preserved } = await getOrCreatePreservedPRScore({
-                prData,
-                username,
-                repoFullName,
-                weights,
-                context: { reputation: userRepos.length * 10 },
-                forceRecalculate: Boolean(options.forceRecalculate)
-            });
-
-            totalPoints += record.finalScore;
-
-            prDetails.push({
-                id: record.prNumber,
-                title: record.title,
-                repo: record.repo,
-                score: record.finalScore,
-                status: record.status,
-                date: record.mergedAt,
-                link: record.link,
-                preserved,
-                algorithmVersion: record.algorithmVersion,
-                weightsSnapshot: record.weightsSnapshot
-            });
-        }
-
-
         const events = await ContributionEvent.find(scoringFilter).sort({ mergedAt: -1 }).lean();
         const proofMeta = { ...summarizeProof(events), ...proofRefresh };
 
@@ -738,25 +509,12 @@ export async function computeContributionScore(username, token, options = {}) {
         const validPRRecords = [];
         const prTimestamps = [];
         const unverifiedPrs = [];
- main
 
         // Prepare PR records for MSTS scoring.
         for (const event of events) {
             const prData = toPRShape(event);
             const repoFullName = event.repo;
             const repoKey = event.repoKey;
-
- feature/duplicate-pr-detection
-            const prRes = await fetch(prUrl, { headers });
-            const basePrData = await prRes.json();
-
-            const repoFullName = basePrData.base?.repo?.full_name;
-            if (!repoFullName || !registeredRepoMap[repoFullName]) continue;
-
-            const prData = await fetchEnrichedPRSignals(basePrData, headers);
-
-            const repoConfig = registeredRepoMap[repoFullName] || userRepos.find(r => r.name === repoFullName);
-            const weights = repoConfig?.weights || null;
 
             const repoConfig = registeredRepoMap[repoKey];
 
@@ -782,23 +540,8 @@ export async function computeContributionScore(username, token, options = {}) {
             const weights = repoConfig.weights || null;
             const repWeights =
                 options.reputationWeights || repoConfig.reputationWeights;
- main
 
             const metrics = extractPRMetrics(prData);
-
- feature/duplicate-pr-detection
-            const prPoints = Math.round(result.score * 20 * 10) / 10;
-
-            rawScoredPrs.push({
-                id: prData.number,
-                prNumber: prData.number,
-                title: prData.title,
-                body: prData.body || '',
-                head: prData.head,
-                mergeCommitSha: prData.merge_commit_sha || '',
-                files: prData.files || [],
-                patch: prData.patch || '',
-                repo: repoFullName,
 
             validPRRecords.push({
                 prData,
@@ -881,10 +624,11 @@ export async function computeContributionScore(username, token, options = {}) {
 
             const prPoints = Math.round(result.score * 20 * 10) / 10;
 
-            totalPoints += prPoints;
-
             const scoreKey = { username, repository: record.repoFullName, prNumber: record.prData.number };
-            const previousScore = await ContributionScore.findOne(scoreKey).select('score algorithmVersion evidenceCID evidenceDigest evidencePending evidenceCheckedAt').lean().catch(() => null);
+            const previousScore = await ContributionScore.findOne(scoreKey)
+                .select('score algorithmVersion configurationSnapshot calculatedAt evidenceReference evidenceHash evidenceSchemaVersion evidenceCID evidenceDigest evidencePending evidenceCheckedAt')
+                .lean()
+                .catch(() => null);
 
             // ── Persist score with algorithm version + config snapshot ──
             const scoringInputs = {
@@ -904,27 +648,31 @@ export async function computeContributionScore(username, token, options = {}) {
                     : null,
             };
 
+            // Only create immutable score evidence for a score that does not yet exist.
+            // Existing score evidence must never be replaced by a newly calculated snapshot.
             let evidence = null;
-            try {
-                evidence = await createContributionEvidence({
-                    algorithmVersion: ALGORITHM_VERSION,
-                    scoringInputs,
-                    configurationSnapshot,
-                    score: prPoints
-                });
-            } catch (err) {
-                console.error(
-                    `Failed to generate contribution evidence for PR #${record.prData.number}:`,
-                    err.message
-                );
+            if (!previousScore) {
+                try {
+                    evidence = await createContributionEvidence({
+                        algorithmVersion: ALGORITHM_VERSION,
+                        scoringInputs,
+                        configurationSnapshot,
+                        score: prPoints
+                    });
+                } catch (err) {
+                    console.error(
+                        `Failed to generate contribution evidence for PR #${record.prData.number}:`,
+                        err.message
+                    );
+                }
             }
 
-            let scorePersisted = false;
+            let scoreRecord = null;
             try {
-                await ContributionScore.findOneAndUpdate(
+                scoreRecord = await ContributionScore.findOneAndUpdate(
                     scoreKey,
                     {
-                        $set: {
+                        $setOnInsert: {
                             score: prPoints,
                             algorithmVersion: ALGORITHM_VERSION,
                             configurationSnapshot,
@@ -936,9 +684,8 @@ export async function computeContributionScore(username, token, options = {}) {
                             calculatedAt: new Date()
                         }
                     },
-                    { upsert: true, new: true }
+                    { upsert: true, new: true, setDefaultsOnInsert: true }
                 );
-                scorePersisted = true;
             } catch (dbErr) {
                 console.error(
                     'Failed to persist contribution score:',
@@ -946,63 +693,63 @@ export async function computeContributionScore(username, token, options = {}) {
                 );
             }
 
-            // Store the evidence package on IPFS and link its CID to this contribution.
-            // Skipped when the score itself could not be saved, since there is nothing to link to.
-            if (scorePersisted) {
+            const scorePersisted = Boolean(scoreRecord);
+            const persistedScore = scoreRecord?.score ?? previousScore?.score ?? prPoints;
+            const persistedAlgorithmVersion = scoreRecord?.algorithmVersion ?? previousScore?.algorithmVersion ?? ALGORITHM_VERSION;
+
+            // Use the immutable evidence payload as the source of truth for CI packages.
+            // Never publish freshly recalculated inputs against an older persisted score.
+            const evidenceReference = scoreRecord?.evidenceReference ?? previousScore?.evidenceReference;
+            let persistedEvidencePayload = null;
+
+            // Always load the evidence linked to the score that MongoDB retained.
+            // This also handles concurrent first-time scoring safely.
+            if (scorePersisted && evidenceReference) {
+                persistedEvidencePayload = await ContributionEvidence.findById(evidenceReference)
+                    .lean()
+                    .then(item => item?.payload || null)
+                    .catch(() => null);
+            } else if (
+                scorePersisted &&
+                evidence &&
+                scoreRecord?.evidenceReference === evidence.reference
+            ) {
+                persistedEvidencePayload = evidence.payload;
+            }
+
+            if (scorePersisted && persistedEvidencePayload) {
+                const originalInputs = persistedEvidencePayload.scoringInputs || {};
+                const originalConfig = persistedEvidencePayload.configurationSnapshot || {};
                 await ensureContributionEvidence({
                     contribution: {
                         ...scoreKey,
                         prUrl: record.prData.html_url,
                         mergedAt: record.prData.merged_at
                     },
-                    scoreInputs: { ...record.metrics, reputation: contributorReputation, weights: result.details?.weights },
-                    score: prPoints,
-                    algorithm: { name: ALGORITHM_NAME, version: ALGORITHM_VERSION },
+                    scoreInputs: {
+                        ...(originalInputs.metrics || {}),
+                        reputation: originalInputs.reputation,
+                        weights: originalConfig.weights
+                    },
+                    score: persistedScore,
+                    algorithm: {
+                        name: ALGORITHM_NAME,
+                        version: persistedAlgorithmVersion
+                    },
                     previous: previousScore,
                     token: githubToken
                 }, options.evidence);
             }
 
+            totalPoints += persistedScore;
+
             prDetails.push({
                 id: record.prData.number,
                 title: record.prData.title,
                 repo: record.repoFullName,
- main
-                score: prPoints,
-                algorithmVersion: ALGORITHM_VERSION,
+                score: persistedScore,
+                algorithmVersion: persistedAlgorithmVersion,
                 status: 'merged',
- feature/duplicate-pr-detection
-                date: prData.merged_at?.split('T')[0] || 'N/A',
-                mergedAt: prData.merged_at,
-                link: prData.html_url
-            });
-        }
-
-        // Apply revert/invalidation reassessment and duplicate PR detection
-        const evaluatedPrs = applyIntegrityFilters(rawScoredPrs);
-
-        let totalPoints = 0;
-        const prDetails = evaluatedPrs.map(pr => {
-            const effectiveScore = pr.adjustedScore ?? pr.score;
-            totalPoints += effectiveScore;
-
-            return {
-                id: pr.id,
-                title: pr.title,
-                repo: pr.repo,
-                score: effectiveScore,
-                originalScore: pr.originalScore ?? pr.score,
-                status: pr.isDuplicate ? 'duplicate' : pr.status,
-                reassessmentNote: pr.reassessmentNote || pr.overlapReason || null,
-                date: pr.date,
-                link: pr.link
-            };
-        });
-
-        // Hard cap at 100
- main
-        const finalScore = Math.min(100, Math.round(totalPoints * 10) / 10);
-
                 date: record.prData.merged_at?.split('T')[0] || 'N/A',
                 link: record.prData.html_url,
                 proofOfBuild: record.proofOfBuild,
@@ -1032,7 +779,6 @@ export async function computeContributionScore(username, token, options = {}) {
             100,
             Math.round(totalPoints * 10) / 10
         );
- main
 
         return {
             username,
@@ -1068,9 +814,8 @@ export async function computeContributionScore(username, token, options = {}) {
 
 /**
  * Computes contributors for an organization based on its tracked repositories
- * Uses preserved historical scores for previously evaluated PRs.
  */
-export async function computeOrgContributors(orgId, token, options = {}) {
+export async function computeOrgContributors(orgId, token) {
     const githubToken = token || process.env.GITHUB_PAT;
 
     const headers = {
@@ -1085,21 +830,11 @@ export async function computeOrgContributors(orgId, token, options = {}) {
             return { contributors: [], recentEvents: [] };
         }
 
- feature/historical-score-preservation
-
- feature/duplicate-pr-detection
- main
-        const repoQuery = repoNames.map(name => `repo:${name}`).join(' ');
-        const searchQuery = `${repoQuery} is:pr is:merged updated:>2024-01-01`;
-        const searchRes = await fetch(`https://api.github.com/search/issues?q=${encodeURIComponent(searchQuery)}&per_page=30`, { headers });
-        const searchData = await searchRes.json();
-
         const repoNames = org.repositories.map(repo => repo.name);
 
         if (repoNames.length === 0) {
             return { contributors: [], recentEvents: [] };
         }
- main
 
         const repoKeys = new Set(
             repoNames.map(name => name.toLowerCase())
@@ -1133,102 +868,13 @@ export async function computeOrgContributors(orgId, token, options = {}) {
         };
         if (events.length === 0) return { contributors: [], recentEvents: [], meta };
 
- feature/duplicate-pr-detection
-        const rawOrgPrs = [];
-
         const contributorsMap = {};
         const recentEvents = [];
         const contributorPRMap = {};
- main
 
         // Group indexed PRs by contributor.
         for (const event of events) {
             if (!isProofVerified(event)) continue;
-
- feature/duplicate-pr-detection
-            const prRes = await fetch(prUrl, { headers });
-            const basePrData = await prRes.json();
-            const prData = await fetchEnrichedPRSignals(basePrData, headers);
-
-            const repoFullName = prData.base.repo.full_name;
-            const repoConfig = org.repositories.find(r => r.name === repoFullName);
-
- feature/historical-score-preservation
-            const { record, preserved } = await getOrCreatePreservedPRScore({
-                prData,
-                username,
-                repoFullName,
-                weights: repoConfig?.weights,
-                context: { reputation: 100 },
-                forceRecalculate: Boolean(options.forceRecalculate)
-            });
-
-            const metrics = extractPRMetrics(prData);
-            const result = calculatePRScore(metrics, repoConfig?.weights, { reputation: 100 });
-            const prScore = result.score * 20;
- main
-
-            rawOrgPrs.push({
-                username,
-                avatar: item.user.avatar_url,
-                prNumber: prData.number,
-                title: prData.title,
-                body: prData.body || '',
-                head: prData.head,
-                mergeCommitSha: prData.merge_commit_sha || '',
-                files: prData.files || [],
-                patch: prData.patch || '',
-                repo: repoFullName,
-                score: prScore,
-                mergedAt: prData.merged_at
-            });
-        }
-
-        // Apply revert/invalidation reassessment and duplicate PR filtering across org repositories
-        const evaluatedOrgPrs = applyIntegrityFilters(rawOrgPrs);
-
-        const contributorsMap = {};
-        const recentEvents = [];
-
-        for (const pr of evaluatedOrgPrs) {
-            const effectiveScore = pr.adjustedScore ?? pr.score;
-
-            if (!contributorsMap[pr.username]) {
-                contributorsMap[pr.username] = {
-                    username: pr.username,
-                    totalScore: 0,
-                    prCount: 0,
-                    avatar: pr.avatar
-                };
-            }
-
- feature/historical-score-preservation
-            contributorsMap[username].totalScore += record.finalScore;
-            contributorsMap[username].prCount += 1;
-
-            recentEvents.push({
-                username,
-                type: 'PR_MERGE',
-                repo: repoFullName,
-                score: record.finalScore,
-                preserved,
-                algorithmVersion: record.algorithmVersion,
-                timestamp: prData.merged_at,
-
-            contributorsMap[pr.username].totalScore += effectiveScore;
-            if (effectiveScore > 0) {
-                contributorsMap[pr.username].prCount += 1;
-            }
-
-            recentEvents.push({
-                username: pr.username,
-                type: pr.isDuplicate ? 'PR_DUPLICATE' : (pr.status === 'reverted' || pr.status === 'invalidated' ? 'PR_REVERTED' : 'PR_MERGE'),
-                repo: pr.repo,
-                score: Math.round(effectiveScore * 10) / 10,
-                timestamp: pr.mergedAt,
- main
-                cid: `bafybei${Math.random().toString(16).substring(2, 10)}`
-            });
 
             const username = event.author;
             if (!username) continue;
@@ -1322,7 +968,6 @@ export async function computeOrgContributors(orgId, token, options = {}) {
                     ...pr.attribution
                 });
             }
- main
         }
 
         const contributors = Object.values(contributorsMap).map(contributor => ({
