@@ -32,13 +32,9 @@
   },
   "devDependencies": {
     "jest": "^30.5.2",
- feature/scoring-benchmark-dataset
-    "nodemon": "^3.0.1"
-
     "mongodb-memory-server": "^10.4.3",
     "nodemon": "^3.0.1",
     "supertest": "^7.3.1"
- main
   },
   "keywords": [],
   "author": "",

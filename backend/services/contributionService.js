@@ -329,6 +329,67 @@ export function calculatePRScore(metrics, weights, context = {}) {
 }
 
 /**
+ * Evaluates a single PR while preserving any previously stored historical score.
+ * Existing historical records are returned unchanged unless explicitly re-evaluated via opt-in flag.
+ */
+export async function getOrCreatePreservedPRScore({
+    prData,
+    username,
+    repoFullName,
+    weights,
+    context = {},
+    algorithmVersion = ALGORITHM_VERSION,
+    forceRecalculate = false,
+    store = ContributionScore
+}) {
+    const contributionKey = `${repoFullName}#${prData.number}`;
+
+    if (!forceRecalculate && store) {
+        const existing = await store.findOne({ contributionKey });
+        if (existing) {
+            return {
+                record: existing,
+                preserved: true
+            };
+        }
+    }
+
+    const effectiveWeights = weights || { impact: 0.2, complexity: 0.2, quality: 0.2, review: 0.2, priority: 0.2 };
+    const metrics = extractPRMetrics(prData);
+    const result = calculatePRScore(metrics, effectiveWeights, context);
+    const prPoints = Math.round(result.score * 20 * 10) / 10;
+
+    const payload = {
+        contributionKey,
+        username,
+        repo: repoFullName,
+        prNumber: prData.number,
+        title: prData.title,
+        link: prData.html_url,
+        status: 'merged',
+        mergedAt: prData.merged_at?.split('T')[0] || 'N/A',
+        finalScore: prPoints,
+        rawScore: result.score,
+        algorithmVersion,
+        weightsSnapshot: { ...effectiveWeights },
+        metricsSnapshot: { ...metrics },
+        contextSnapshot: { reputation: context.reputation || 0 },
+        evaluatedAt: new Date()
+    };
+
+    if (store) {
+        const saved = await store.findOneAndUpdate(
+            { contributionKey },
+            forceRecalculate ? { $set: payload } : { $setOnInsert: payload },
+            { upsert: true, new: true }
+        );
+        return { record: saved, preserved: false };
+    }
+
+    return { record: payload, preserved: false };
+}
+
+/**
  * Explains how a PR score was calculated. Read-only: it describes the result
  * returned by calculatePRScore and never changes the calculation.
  */
@@ -686,15 +747,8 @@ export async function computeContributionScore(username, token, options = {}) {
                 id: record.prData.number,
                 title: record.prData.title,
                 repo: record.repoFullName,
- feat/96-historical-score-preservation-clean
-feat/96-historical-score-preservation-clean
                 score: persistedScore,
                 algorithmVersion: persistedAlgorithmVersion,
-
-
-                score: prPoints,
-                algorithmVersion: ALGORITHM_VERSION,
-
                 status: 'merged',
                 date: record.prData.merged_at?.split('T')[0] || 'N/A',
                 link: record.prData.html_url,
