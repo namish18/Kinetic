@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import passport from 'passport';
 import session from 'express-session';
 import connectDB from './config/connectdb.js';
+import { buildLimiters } from './middleware/rateLimit.js';
 
 import './config/passport.js';
 
@@ -72,14 +73,19 @@ app.use(
 app.use(passport.initialize());
 app.use(passport.session());
 
-app.use('/api/org/funding-epochs', fundingEpochRoutes);
-app.use('/api/auth', authRoutes);
-app.use('/api/contribution', contributionRoutes);
-app.use('/api/kinetic', kineticRoutes);
-app.use('/api/org', orgRoutes);
-app.use('/api/org/payouts', payoutLifecycleRoutes);
-app.use('/api/org/treasury', treasuryAccountingRoutes);
-app.use('/api/webhook', webhookRoutes);
+// One limiter per class of endpoint: authentication is the cheapest to brute
+// force, scoring is the most expensive, and webhooks arrive at whatever rate
+// GitHub chooses (SEC-08).
+const limiters = buildLimiters();
+
+app.use('/api/org/funding-epochs', limiters.general, fundingEpochRoutes);
+app.use('/api/auth', limiters.auth, authRoutes);
+app.use('/api/contribution', limiters.general, contributionRoutes);
+app.use('/api/kinetic', limiters.general, kineticRoutes);
+app.use('/api/org', limiters.general, orgRoutes);
+app.use('/api/org/payouts', limiters.general, payoutLifecycleRoutes);
+app.use('/api/org/treasury', limiters.general, treasuryAccountingRoutes);
+app.use('/api/webhook', limiters.webhook, webhookRoutes);
 
 app.get('/health', (req, res) => {
     res.status(200).json({

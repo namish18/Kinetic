@@ -65,6 +65,14 @@ function flowPrivateKey(value) {
     return /^(0x)?[0-9a-fA-F]{64}$/.test(value) ? null : 'must be 64 hexadecimal characters';
 }
 
+/** Whole number within an inclusive range, used for limits and durations. */
+function wholeNumberInRange(min, max, label) {
+    return (value) => {
+        const isValid = /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
+        return isValid ? null : `must be a whole number from ${min} to ${max} (${label})`;
+    };
+}
+
 const RULES = {
     MONGODB_URI: { required: true, check: mongodbUri },
     GITHUB_CLIENT_ID: { required: true, check: issuedCredential },
@@ -80,6 +88,10 @@ const RULES = {
     FLOW_ADDRESS: { check: flowAddress },
     FLOW_CONTRACT_ADDRESS: { check: flowAddress },
     FLOW_PRIVATE_KEY: { check: flowPrivateKey },
+    RATE_LIMIT_WINDOW_MS: { check: wholeNumberInRange(1000, 3600000, 'rate limit window') },
+    RATE_LIMIT_MAX: { check: wholeNumberInRange(1, 1000000, 'general request budget') },
+    RATE_LIMIT_AUTH_MAX: { check: wholeNumberInRange(1, 100000, 'authentication request budget') },
+    RATE_LIMIT_WEBHOOK_MAX: { check: wholeNumberInRange(1, 1000000, 'webhook request budget') },
 };
 
 function checkValue(value, { required, check }) {
