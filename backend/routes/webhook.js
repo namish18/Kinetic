@@ -1,4 +1,5 @@
 import express from 'express';
+import { logger as moduleLogger } from '../config/logger.js';
 import User from '../models/User.js';
 import { extractPRMetrics, calculatePRScore, getContributorReputation } from '../services/contributionService.js';
 import { proposePayout } from '../services/flowService.js';
@@ -14,6 +15,9 @@ const router = express.Router();
  * The moment a new PR gets merged to the target branch, the payout will be calculated.
  */
 router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req, res) => {
+  // Fall back to a module logger so a handler invoked without the
+  // request-context middleware still logs rather than throwing (SEC-11).
+  const log = req.log || moduleLogger;
   try {
     const event = req.headers['x-github-event'];
 
@@ -30,7 +34,12 @@ router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req,
       const targetBranch = payload.pull_request.base.ref; // e.g. "main"
       const contributorUsername = payload.pull_request.user.login;
 
-      console.log(`\nWebhook: Merged PR in ${repoFullName} to ${targetBranch} by ${contributorUsername}`);
+      // Bind the contribution identity once; it repeats on every line below.
+      const deliveryLog = log.child({ repo: repoFullName, branch: targetBranch, contributor: contributorUsername });
+      deliveryLog.info('merged pull request received', {
+        pr: payload.pull_request.number,
+        deliveryId: req.get('x-github-delivery'),
+      });
 
       // Find an organization that tracks this repository
       const orgUser = await User.findOne({
@@ -39,7 +48,7 @@ router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req,
       });
 
       if (!orgUser) {
-        console.log(`Webhook: Repository ${repoFullName} is not tracked by any organization.`);
+        deliveryLog.warn('repository is not tracked by any organization');
         return res.status(200).send('Repository not tracked');
       }
 
@@ -48,7 +57,7 @@ router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req,
 
       // Verify if target branch is tracked
       if (!repoConfig.targetBranches.includes(targetBranch)) {
-        console.log(`Webhook: Branch ${targetBranch} is not a target branch for payouts in ${repoFullName}.`);
+        deliveryLog.warn('merged to a branch that is not a payout target');
         return res.status(200).send('Merged to untracked branch');
       }
 
@@ -63,7 +72,10 @@ router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req,
       });
 
       if (proofOfBuild.status !== 'verified') {
-        console.log(`Webhook: Not scoring ${contributorUsername}: Proof-of-Build ${proofOfBuild.status} (${proofOfBuild.reason}).`);
+        deliveryLog.warn('contribution not scored: proof of build missing', {
+          proofOfBuildStatus: proofOfBuild.status,
+          reason: proofOfBuild.reason,
+        });
         return res.status(200).json({
           success: true,
           message: 'Not scored: no Proof-of-Build for this contribution',
@@ -76,7 +88,7 @@ router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req,
         });
       }
 
-      console.log(`Webhook: Target branch matched! Calculating payout algorithm using org weights...`);
+      deliveryLog.info('target branch matched, scoring contribution');
 
       // Calculate payout based on true PR dimensions
       const prMetrics = extractPRMetrics(payload.pull_request);
@@ -98,7 +110,7 @@ router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req,
         if (contributorUser) {
           contributorUser.reputation = contributorReputation;
           contributorUser.reputationEvidence = repResult.evidence;
-          await contributorUser.save().catch(e => console.warn('Webhook user reputation save failed:', e.message));
+          await contributorUser.save().catch(e => deliveryLog.warn('contributor reputation save failed', { error: e }));
         }
       }
 
@@ -115,25 +127,31 @@ router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req,
       const MAX_FLOW_PER_PR = 10.0;
       const estPayoutFlow = Math.min(MAX_FLOW_PER_PR, Math.round(result.score * FLOW_PER_POINT * 1000) / 1000);
 
-      console.log(`Webhook: Payout calculated for ${contributorUsername} -> Score: ${finalScore}, Reputation: ${contributorReputation}, Est payout: ${estPayoutFlow} FLOW\n`);
+      deliveryLog.info('contribution scored', {
+        score: finalScore,
+        reputation: contributorReputation,
+        estimatedPayoutFlow: estPayoutFlow,
+      });
 
       let flowTxStatus = "skipped";
       let flowTxId = null;
 
       if (estPayoutFlow > 0 && contributorUser?.wallet) {
-        console.log(`Webhook: Proposing smart contract payout to contributor's wallet ${contributorUser.wallet}...`);
+        deliveryLog.info('proposing payout', { walletLinked: Boolean(contributorUser.wallet) });
         const txResult = await proposePayout(contributorUser.wallet, estPayoutFlow);
 
         if (txResult.success) {
           flowTxStatus = "success";
           flowTxId = txResult.transactionId;
-          console.log(`Webhook: Successfully proposed transaction (ID: ${flowTxId})`);
+          deliveryLog.info('payout proposed', { txId: flowTxId });
         } else {
           flowTxStatus = "failed";
-          console.log(`Webhook: Failed to execute Flow transaction:`, txResult.error);
+          deliveryLog.error('payout proposal failed', { error: txResult.error });
         }
       } else {
-        console.log(`Webhook: Skipped execution (Tokens <= 0 or Contributor wallet not linked).`);
+        deliveryLog.warn('payout skipped', {
+          reason: 'no tokens or wallet not linked',
+        });
       }
 
       return res.status(200).json({
@@ -150,7 +168,7 @@ router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req,
 
     res.status(200).send('Event unhandled but acknowledged');
   } catch (error) {
-    console.error('Webhook error:', error);
+    log.error('webhook handler failed', { error });
     res.status(500).json({ error: 'Webhook processing failed' });
   }
 });
