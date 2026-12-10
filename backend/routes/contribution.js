@@ -11,10 +11,6 @@ import { authenticateToken } from '../middleware/auth.js';
 import { createHash } from 'node:crypto';
 import { acceptJob, enqueueJob } from '../services/backgroundJobs.js';
 import { encryptGitHubToken } from '../services/githubTokenService.js';
-import {
-    issueContributionCredential,
-    verifyContributionCredential
-} from '../services/verifiableCredentialService.js';
 import ContributionEvidence from '../models/ContributionEvidence.js';
 import VerifiableCredential from '../models/VerifiableCredential.js';
 import User from '../models/User.js';
@@ -79,6 +75,7 @@ router.post('/credentials/issue', authenticateToken, async (req, res) => {
             persist = true
         } = req.body || {};
 
+        const { issueContributionCredential } = await import('../services/verifiableCredentialService.js');
         const issued = await issueContributionCredential({
             contributor: {
                 did: user.did,
@@ -120,6 +117,7 @@ router.post('/credentials/verify', async (req, res) => {
             expectedEvidence = null
         } = req.body || {};
 
+        const { verifyContributionCredential } = await import('../services/verifiableCredentialService.js');
         const result = await verifyContributionCredential({
             credential,
             expectedContributorDid,
