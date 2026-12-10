@@ -300,7 +300,7 @@ describe('computeContributionScore evidence integration', () => {
 
         assert.equal(out.finalScore, expectedScore());
         assert.equal(db.evidenceCID, undefined);
-        assert.ok(warnings.some(m => /CID not linked/.test(m)));
+        assert.ok(warnings.some(m => /scoring\.evidence\.cid_unlinked/.test(m)));
     });
 
     it('keeps scoring when IPFS storage fails', async () => {

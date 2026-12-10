@@ -164,7 +164,7 @@ describe('recordContributionEvidence', () => {
             logger: { warn: m => warnings.push(m) }
         });
         assert.equal(out, null);
-        assert.match(warnings[0], /CID not linked/);
+        assert.match(warnings[0], /scoring\.evidence\.cid_unlinked/);
     });
 
     it('returns null when the saved record does not hold the CID', async () => {

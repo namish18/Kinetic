@@ -1,4 +1,5 @@
 import WebhookDelivery from '../models/WebhookDelivery.js';
+import { logger } from '../services/logger.js';
 
 /**
  * Claims a GitHub delivery before any webhook side effects run.
@@ -26,6 +27,7 @@ export const claimWebhookDelivery = async (req, res, next) => {
       );
 
       if (!reclaimed) {
+        logger.info('webhook.delivery.duplicate');
         return res.status(200).json({
           success: true,
           duplicate: true,
@@ -46,13 +48,13 @@ export const claimWebhookDelivery = async (req, res, next) => {
             processedAt: succeeded ? new Date() : null
           }
         }
-      ).catch(error => console.error('Webhook delivery status update failed:', error));
+      ).catch(() => logger.error('webhook.delivery.status_write_failed'));
     });
 
     req.webhookDeliveryId = deliveryId;
     return next();
-  } catch (error) {
-    console.error('Webhook delivery claim failed:', error);
+  } catch {
+    logger.error('webhook.delivery.claim_failed');
     return res.status(500).json({ error: 'Unable to claim webhook delivery.' });
   }
 };

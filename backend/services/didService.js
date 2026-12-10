@@ -1,3 +1,4 @@
+import { logger as structuredLogger } from './logger.js';
 /**
  * DID Service — Protocol Labs Stack
  * Contributor-Controlled Identity (DID-01)
@@ -48,7 +49,7 @@ async function getHelia() {
     _helia = await createHelia({ blockstore, datastore });
     _heliaJson = heliaJson(_helia);
 
-    console.log(`🌐 Helia IPFS node ready  (peer: ${_helia.libp2p.peerId.toString()})`);
+    structuredLogger.info('identity.ipfs.ready');
     return { helia: _helia, j: _heliaJson };
 }
 
@@ -278,24 +279,22 @@ async function uploadToIPFS(identityDocument) {
         try {
             const pinResult = await pinCID(cidStr);
             if (pinResult.status === 'failed') {
-                console.warn('Remote IPFS pinning provider reported a failed pin.');
+                structuredLogger.warn('identity.ipfs.pin_failed');
             }
         } catch {
-            console.warn('Remote IPFS pinning could not be completed; local storage is retained.');
+            structuredLogger.warn('identity.ipfs.pin_unavailable');
         }
 
-        console.log(`✅ Stored on IPFS (Helia):`);
-        console.log(`   CID:     ${cidStr}`);
-        console.log(`   Gateway: https://ipfs.io/ipfs/${cidStr}`);
+        structuredLogger.info('identity.ipfs.stored');
         return cidStr;
     } catch (err) {
-        console.error('❌ Helia upload failed:', err.message);
+        structuredLogger.error('identity.ipfs.store_failed');
         // Fallback: SHA-256 content fingerprint (no network dependency)
         const digest = crypto.createHash('sha256')
             .update(JSON.stringify(identityDocument))
             .digest('hex');
         const fallback = `sha256-${digest}`;
-        console.warn(`⚠️  Using SHA-256 fallback CID: ${fallback}`);
+        structuredLogger.warn('identity.ipfs.digest_fallback');
         return fallback;
     }
 }
@@ -327,7 +326,7 @@ async function stopHelia() {
         await _helia.stop();
         _helia = null;
         _heliaJson = null;
-        console.log('🛑 Helia node stopped');
+        structuredLogger.info('identity.ipfs.stopped');
     }
 }
 

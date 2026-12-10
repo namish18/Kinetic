@@ -1,3 +1,4 @@
+import { logger } from './logger.js';
 /**
  * GitHub Search helpers
  *
@@ -112,7 +113,7 @@ export async function fetchAllSearchResults(query, headers, options = {}) {
     }
 
     if (result.truncated) {
-        console.warn(`GitHub search capped at ${maxResults} of ${result.totalCount} results for query: ${query}`);
+        logger.warn('github.search.capped', { maxResults, totalCount: result.totalCount });
     }
 
     return result;

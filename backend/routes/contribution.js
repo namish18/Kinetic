@@ -1,3 +1,4 @@
+import { logger as structuredLogger } from '../services/logger.js';
 /**
  * Contribution Scoring API Routes
  *
@@ -37,7 +38,7 @@ router.get(
             const githubToken =
                 req.query.token || process.env.GITHUB_PAT || null;
 
-            console.log(`\nComputing Contribution Score for @${username}...`);
+            structuredLogger.info('scoring.public.started');
 
             const result = await computeContributionScore(
                 username,
@@ -45,17 +46,14 @@ router.get(
                 { startTime: Date.now() }
             );
 
-            console.log(`Score for @${username}: ${result.finalScore}`);
+            structuredLogger.info('scoring.public.completed');
 
             return res.status(200).json({
                 success: true,
                 ...result
             });
         } catch (error) {
-            console.error(
-                `Score computation failed for @${req.params.username}:`,
-                error.message
-            );
+            structuredLogger.error('scoring.public.failed');
 
             return res.status(500).json({
                 success: false,
@@ -81,9 +79,7 @@ router.get('/me', authenticateToken, async (req, res) => {
 
         const githubToken = process.env.GITHUB_PAT || null;
 
-        console.log(
-            `\nComputing Contribution Score for authenticated user @${username}...`
-        );
+        structuredLogger.info('scoring.self.started');
 
         const result = await computeContributionScore(
             username,
@@ -96,10 +92,7 @@ router.get('/me', authenticateToken, async (req, res) => {
             ...result
         });
     } catch (error) {
-        console.error(
-            'Contribution score computation failed:',
-            error.message
-        );
+        structuredLogger.error('scoring.self.failed');
 
         return res.status(500).json({
             success: false,
@@ -117,9 +110,7 @@ router.get('/compare', validateCompareUsers, async (req, res) => {
         const githubToken =
             req.query.token || process.env.GITHUB_PAT || null;
 
-        console.log(
-            `\nComparing Contribution Scores for: ${usernames.join(', ')}`
-        );
+        structuredLogger.info('scoring.compare.started');
 
         const results = await Promise.allSettled(
             usernames.map(username =>
@@ -151,10 +142,7 @@ router.get('/compare', validateCompareUsers, async (req, res) => {
             rankedBy: 'finalScore'
         });
     } catch (error) {
-        console.error(
-            'Contribution comparison failed:',
-            error.message
-        );
+        structuredLogger.error('scoring.compare.failed');
 
         return res.status(500).json({
             success: false,

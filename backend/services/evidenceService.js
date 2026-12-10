@@ -1,3 +1,4 @@
+import { logger as structuredLogger } from './logger.js';
 ﻿import { createHash } from 'node:crypto';
 import { CID } from 'multiformats/cid';
 import ContributionScore from '../models/ContributionScore.js';
@@ -221,10 +222,10 @@ async function storeWithHelia(evidencePackage) {
     try {
         const pinResult = await pinCID(cidStr);
         if (pinResult.status === 'failed') {
-            console.warn('Remote IPFS pinning provider reported a failed evidence pin.');
+            structuredLogger.warn('scoring.evidence.pin_failed');
         }
     } catch {
-        console.warn('Remote evidence pinning could not be completed; local storage is retained.');
+        structuredLogger.warn('scoring.evidence.pin_unavailable');
     }
 
     return cidStr;
@@ -274,7 +275,7 @@ export async function getEvidencePackage(cid) {
  *   this returns null and logs the reason.
  * - Never throws, so scoring never fails because of evidence.
  */
-export async function recordContributionEvidence(input, { store, model = ContributionScore, logger = console, previous = null, now = new Date() } = {}) {
+export async function recordContributionEvidence(input, { store, model = ContributionScore, logger = structuredLogger, previous = null, now = new Date() } = {}) {
     try {
         const evidencePackage = buildEvidencePackage(input);
         const digest = hashEvidencePackage(evidencePackage);
@@ -293,16 +294,16 @@ export async function recordContributionEvidence(input, { store, model = Contrib
         );
 
         if (!updated) {
-            logger.warn(`Evidence package ${cid} was stored but no contribution record matched ${repository}#${prNumber} for ${username}; CID not linked`);
+            logger.warn('scoring.evidence.cid_unlinked');
             return null;
         }
         if (updated.evidenceCID !== cid) {
-            logger.warn(`Evidence CID ${cid} was not persisted on ${repository}#${prNumber}`);
+            logger.warn('scoring.evidence.cid_unpersisted');
             return null;
         }
         return cid;
     } catch (err) {
-        logger.warn(`Evidence package not stored: ${err.message}`);
+        logger.warn('scoring.evidence.store_failed');
         return null;
     }
 }
@@ -319,14 +320,14 @@ export async function recordContributionEvidence(input, { store, model = Contrib
  * deps (all optional, for tests): checkVisibility, fetchCI, record, logger, now
  */
 export async function ensureContributionEvidence({ contribution, scoreInputs, score, algorithm, previous, token }, deps = {}) {
-    const { checkVisibility = fetchRepositoryVisibility, fetchCI = fetchCIEvidence, record = recordContributionEvidence, logger = console, now = new Date(), store, model } = deps;
+    const { checkVisibility = fetchRepositoryVisibility, fetchCI = fetchCIEvidence, record = recordContributionEvidence, logger = structuredLogger, now = new Date(), store, model } = deps;
     try {
         if (!shouldRefreshEvidence(previous, { score, algorithmVersion: algorithm?.version, now })) {
             return previous.evidenceCID;
         }
         const isPublic = await checkVisibility({ repository: contribution.repository, token });
         if (isPublic !== true) {
-            logger.warn(`Evidence not published for ${contribution.repository}: ${isPublic === false ? 'repository is private' : 'repository visibility could not be confirmed'}`);
+            logger.warn('scoring.evidence.visibility_unverified');
             return null;
         }
         const ci = await fetchCI({
@@ -339,7 +340,7 @@ export async function ensureContributionEvidence({ contribution, scoreInputs, sc
             { previous, logger, now, ...(store && { store }), ...(model && { model }) }
         );
     } catch (err) {
-        logger.warn(`Evidence step failed: ${err.message}`);
+        logger.warn('scoring.evidence.publish_failed');
         return null;
     }
 }
@@ -353,7 +354,7 @@ export async function ensureContributionEvidence({ contribution, scoreInputs, sc
  */
 export const evidenceKey = ({ username, repository, prNumber }) => `${username}|${repository}|${prNumber}`;
 
-export async function getEvidenceCIDs(contributions, { model = ContributionScore, logger = console } = {}) {
+export async function getEvidenceCIDs(contributions, { model = ContributionScore, logger = structuredLogger } = {}) {
     const found = new Map();
     if (!Array.isArray(contributions) || contributions.length === 0) return found;
     try {
@@ -365,7 +366,7 @@ export async function getEvidenceCIDs(contributions, { model = ContributionScore
             if (isValidCid(record.evidenceCID)) found.set(evidenceKey(record), record.evidenceCID);
         }
     } catch (err) {
-        logger.warn(`Evidence CID lookup failed: ${err.message}`);
+        logger.warn('scoring.evidence.lookup_failed');
     }
     return found;
 }

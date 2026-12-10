@@ -1,11 +1,12 @@
+import { logger as structuredLogger } from '../services/logger.js';
 import mongoose from 'mongoose';
 
 const connectDB = async () => {
   try {
-    const conn = await mongoose.connect(process.env.MONGODB_URI);
-    console.log(`MongoDB Connected: ${conn.connection.host}`);
-  } catch (error) {
-    console.error(`MongoDB Connection Error: ${error.message}`);
+    await mongoose.connect(process.env.MONGODB_URI);
+    structuredLogger.info('database.connected');
+  } catch {
+    structuredLogger.error('database.connect_failed');
     process.exit(1);
   }
 };

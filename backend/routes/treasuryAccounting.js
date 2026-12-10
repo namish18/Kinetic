@@ -1,3 +1,4 @@
+import { logger as structuredLogger } from '../services/logger.js';
 import express from "express";
 import { authenticateToken } from "../middleware/auth.js";
 import { requireRole } from "../middleware/authorization.js";
@@ -52,7 +53,7 @@ router.get("/accounting", authenticateToken, requireRole("organization"), async 
             },
         });
     } catch (error) {
-        console.error("Treasury accounting error:", error);
+        structuredLogger.error('treasury.accounting.failed');
         return res.status(500).json({
             error: "Unable to retrieve treasury accounting",
             message: error.message,

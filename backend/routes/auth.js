@@ -1,3 +1,4 @@
+import { logger as structuredLogger } from '../services/logger.js';
 import express from 'express';
 import passport from 'passport';
 import jwt from 'jsonwebtoken';
@@ -56,7 +57,7 @@ router.get(
         const frontendURL = process.env.FRONTEND_URL || 'http://localhost:3000';
         const redirectPath = finalRole === 'organization' ? '/org-dashboard' : '/dashboard';
 
-        console.log(`🔀 Redirecting @${req.user.github} (${finalRole}) → ${redirectPath}`);
+        structuredLogger.info('auth.oauth.redirect');
         res.redirect(`${frontendURL}${redirectPath}?token=${token}`);
     }
 );
@@ -95,7 +96,7 @@ router.get('/me', authenticateToken, async (req, res) => {
             },
         });
     } catch (error) {
-        console.error('Error fetching user:', error);
+        structuredLogger.error('auth.user.read_failed');
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -183,7 +184,7 @@ router.post('/register-did', authenticateToken, validateRegisterDID, async (req,
                 error: 'This DID is already registered to another account.'
             });
         }
-        console.error('Error registering contributor DID:', error);
+        structuredLogger.error('auth.did.register_failed');
         res.status(500).json({ error: 'Server error during DID registration' });
     }
 });
@@ -204,7 +205,7 @@ router.get('/keys', authenticateToken, async (req, res) => {
         if (!user) return res.status(404).json({ error: 'User not found' });
         res.json({ success: true, activeDid: user.did || null, keys: user.identityKeyHistory || [] });
     } catch (error) {
-        console.error('Error reading identity key history:', error);
+        structuredLogger.error('auth.key_history.read_failed');
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -251,7 +252,7 @@ router.put('/keys/rotate', authenticateToken, async (req, res) => {
         res.json({ success: true, did: user.did, ipfsCID, message: 'Contributor key rotated. Previous public key marked as rotated.' });
     } catch (error) {
         if (error.code === 11000) return res.status(409).json({ error: 'This DID is already registered to another account.' });
-        console.error('Error rotating contributor key:', error);
+        structuredLogger.error('auth.key.rotate_failed');
         res.status(500).json({ error: 'Server error during key rotation' });
     }
 });
@@ -286,7 +287,7 @@ router.post('/keys/revoke', authenticateToken, async (req, res) => {
         await user.save();
         res.json({ success: true, revokedDid: currentDid, message: 'Active DID key revoked.' });
     } catch (error) {
-        console.error('Error revoking contributor key:', error);
+        structuredLogger.error('auth.key.revoke_failed');
         res.status(500).json({ error: 'Server error during key revocation' });
     }
 });
@@ -326,7 +327,7 @@ router.get('/did/:username', validateGithubUsernameParam('username'), async (req
                 : null,
         });
     } catch (error) {
-        console.error('Error resolving DID:', error);
+        structuredLogger.error('auth.did.resolve_failed');
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -367,7 +368,7 @@ router.get('/did-resolve/self', authenticateToken, async (req, res) => {
             },
         });
     } catch (error) {
-        console.error('Error re-resolving DID:', error);
+        structuredLogger.error('auth.did.reresolve_failed');
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -391,7 +392,7 @@ router.put('/wallet', authenticateToken, validateFlowWallet, async (req, res) =>
             record: { github: user.github, did: user.did, wallet: user.wallet },
         });
     } catch (error) {
-        console.error('Error linking wallet:', error);
+        structuredLogger.error('auth.wallet.link_failed');
         res.status(500).json({ error: 'Server error' });
     }
 });

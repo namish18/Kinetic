@@ -1,3 +1,4 @@
+import { logger } from '../services/logger.js';
 import express from 'express';
  feat/107-funding-allocation-formula
 
@@ -159,7 +160,7 @@ async function requireRepositoryAdminAccess(organization, repository, res) {
     try {
         accessToken = decryptGitHubToken(organization.githubAccessTokenEncrypted);
     } catch (error) {
-        console.error("Unable to decrypt organization GitHub token:", error.message);
+        logger.error('repository.oauth_token.decrypt_failed');
         res.status(503).json({
             error: "Stored GitHub authorization is unavailable. Reconnect GitHub after the server encryption key is configured.",
             code: "github_authorization_unavailable",
@@ -595,7 +596,7 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
                     });
                     poolStatus = txResult?.success ? 'settled' : 'released';
                 } catch (settleError) {
-                    console.error(`Funding pool settlement failed for ${referenceId}:`, settleError.message);
+                    logger.error('payout.funding_pool.settlement_failed');
                     poolStatus = 'settlement_failed';
                 }
             }
