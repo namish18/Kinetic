@@ -18,6 +18,7 @@ import orgRoutes from './routes/repo.js';
 import fundingEpochRoutes from './routes/fundingEpoch.js';
 import payoutLifecycleRoutes from './routes/payoutLifecycle.js';
 import treasuryAccountingRoutes from './routes/treasuryAccounting.js';
+import jobRoutes from './routes/jobs.js';
 import webhookRoutes from './routes/webhook.js';
 
 import { stopHelia } from './services/didService.js';
@@ -29,12 +30,24 @@ import { startRepositorySyncScheduler } from './services/repositorySyncScheduler
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+import BackgroundJob from './models/BackgroundJob.js';
+import { enqueueJob, startBackgroundWorker } from './services/backgroundJobs.js';
+import { backgroundJobHandlers } from './services/backgroundJobHandlers.js';
+
+let stopBackgroundWorker = async () => {};
 let stopRepositorySync = () => {};
 
-connectDB().then(() => {
+connectDB().then(async () => {
     if (process.env.NODE_ENV !== 'test') {
-        stopRepositorySync = startRepositorySyncScheduler();
+        await BackgroundJob.init();
+        stopBackgroundWorker = startBackgroundWorker(backgroundJobHandlers);
+        stopRepositorySync = startRepositorySyncScheduler({
+            sync: () => enqueueJob('repositorySync', null, {}),
+        });
     }
+}).catch(error => {
+    console.error('Background job startup failed:', error.message);
+    process.exit(1);
 });
 
 // Seed the active scoring algorithm version.
@@ -80,6 +93,7 @@ app.use('/api/org', orgRoutes);
 app.use('/api/org/payouts', payoutLifecycleRoutes);
 app.use('/api/org/treasury', treasuryAccountingRoutes);
 app.use('/api/webhook', webhookRoutes);
+app.use('/api/jobs', jobRoutes);
 
 app.get('/health', (req, res) => {
     res.status(200).json({
@@ -128,6 +142,7 @@ if (process.env.NODE_ENV !== 'test') {
 async function shutdown(signal) {
     console.log(`\n${signal} received — shutting down gracefully...`);
     stopRepositorySync();
+    await stopBackgroundWorker();
     await stopHelia();
     process.exit(0);
 }
