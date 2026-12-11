@@ -40,7 +40,7 @@ import { backgroundJobHandlers } from './services/backgroundJobHandlers.js';
 let stopBackgroundWorker = async () => {};
 let stopRepositorySync = () => {};
 
-connectDB().then(async () => {
+const startup = connectDB().then(async () => {
     if (process.env.NODE_ENV !== 'test') {
         await BackgroundJob.init();
         stopBackgroundWorker = startBackgroundWorker(backgroundJobHandlers);
@@ -49,7 +49,7 @@ connectDB().then(async () => {
         });
     }
 }).catch(error => {
-    console.error('Background job startup failed:', error.message);
+    logger.error('server.startup.failed', { message: error.message });
     process.exit(1);
 });
 
@@ -201,6 +201,9 @@ async function shutdown(signal) {
     deadline.unref();
 
     try {
+        // Finish initialization before stopping resources it may have started.
+        await startup;
+
         // Stop scheduling new work, then wait for current work to settle.
         await stopRepositorySync();
         await stopBackgroundWorker();
