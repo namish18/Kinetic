@@ -39,6 +39,8 @@ Kinetic evaluates five contribution metrics using its **MSTS engine**: impact, c
 
 ## Architecture Overview
 
+The [Kinetic threat model](docs/THREAT_MODEL.md) maps trust boundaries and risks from contribution intake through payout settlement.
+
 Kinetic is organized as a monorepo consisting of three principal layers, achieving a seamless transition from code contribution to on-chain payout.
 
 ```mermaid
