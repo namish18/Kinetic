@@ -204,17 +204,16 @@ async function shutdown(signal) {
         // Finish initialization before stopping resources it may have started.
         await startup;
 
-        // Stop scheduling new work, then wait for current work to settle.
+        // Stop scheduled reconciliation, then stop accepting HTTP work and
+        // drain in-flight requests before draining the background worker.
         await stopRepositorySync();
-        await stopBackgroundWorker();
-
-        // Stop accepting requests and drain in-flight HTTP connections.
         if (server) {
             await new Promise((resolve, reject) => {
                 server.close((error) => error ? reject(error) : resolve());
                 server.closeIdleConnections?.();
             });
         }
+        await stopBackgroundWorker();
 
         await stopHelia();
         await mongoose.connection.close(false);
