@@ -9,13 +9,9 @@ import { logger as structuredLogger } from '../services/logger.js';
 import express from 'express';
 import { authenticateToken } from '../middleware/auth.js';
 
-import {
-    computeContributionScore
-} from '../services/contributionService.js';
-import {
-    issueContributionCredential,
-    verifyContributionCredential
-} from '../services/verifiableCredentialService.js';
+import { createHash } from 'node:crypto';
+import { acceptJob, enqueueJob } from '../services/backgroundJobs.js';
+import { encryptGitHubToken } from '../services/githubTokenService.js';
 import ContributionEvidence from '../models/ContributionEvidence.js';
 import VerifiableCredential from '../models/VerifiableCredential.js';
 import User from '../models/User.js';
@@ -27,130 +23,68 @@ import {
 
 const router = express.Router();
 
+async function queueScore(req, res, next, type, payload, owner = null) {
+    try {
+        const token = owner ? null : req.query.token;
+        if (token != null && (typeof token !== 'string' || token.length > 1024 || !token.trim())) {
+            return res.status(400).json({ error: 'Invalid GitHub token' });
+        }
+        if (token && (process.env.GITHUB_TOKEN_ENCRYPTION_KEY || '').trim().length < 32) {
+            return res.status(503).json({ error: 'Queued GitHub token use requires token encryption' });
+        }
+
+        const tokenFingerprint = token
+            ? createHash('sha256').update(token).digest('hex')
+            : null;
+
+        const encryptedToken = token ? encryptGitHubToken(token) : undefined;
+
+        structuredLogger.info('scoring.job.enqueue.started');
+
+        const job = await enqueueJob(
+            type,
+            owner,
+            { ...payload, encryptedToken },
+            [payload, tokenFingerprint]
+        );
+
+        structuredLogger.info('scoring.job.enqueue.completed');
+
+        return acceptJob(res, job);
+    } catch (error) {
+        structuredLogger.error('scoring.job.enqueue.failed');
+        return next(error);
+    }
+}
+
 // GET /api/contribution/score/:username
-// Public endpoint: compute the contribution score for any GitHub user.
 router.get(
     '/score/:username',
     validateGithubUsernameParam('username'),
-    async (req, res) => {
-        try {
-            const { username } = req.params;
-            const githubToken =
-                req.query.token || process.env.GITHUB_PAT || null;
-
-            structuredLogger.info('scoring.public.started');
-
-            const result = await computeContributionScore(
-                username,
-                githubToken,
-                { startTime: Date.now() }
-            );
-
-            structuredLogger.info('scoring.public.completed');
-
-            return res.status(200).json({
-                success: true,
-                ...result
-            });
-        } catch (error) {
-            structuredLogger.error('scoring.public.failed');
-
-            return res.status(500).json({
-                success: false,
-                error: 'Score computation failed',
-                message: error.message
-            });
-        }
-    }
+    (req, res, next) =>
+        queueScore(req, res, next, 'score', {
+            username: req.params.username.toLowerCase()
+        })
 );
 
 // GET /api/contribution/me
-// JWT authentication required.
-router.get('/me', authenticateToken, async (req, res) => {
-    try {
-        const username = req.user.github;
-
-        if (!username) {
-            return res.status(400).json({
-                success: false,
-                error: 'GitHub username not found in authentication token'
-            });
-        }
-
-        const githubToken = process.env.GITHUB_PAT || null;
-
-        structuredLogger.info('scoring.self.started');
-
-        const result = await computeContributionScore(
-            username,
-            githubToken,
-            { startTime: Date.now() }
-        );
-
-        return res.status(200).json({
-            success: true,
-            ...result
-        });
-    } catch (error) {
-        structuredLogger.error('scoring.self.failed');
-
-        return res.status(500).json({
-            success: false,
-            error: 'Score computation failed',
-            message: error.message
-        });
-    }
-});
+router.get('/me', authenticateToken, (req, res, next) =>
+    queueScore(
+        req,
+        res,
+        next,
+        'score',
+        { username: req.user.github.toLowerCase() },
+        req.user.id
+    )
+);
 
 // GET /api/contribution/compare?users=user1,user2
-// Compare up to five users.
-router.get('/compare', validateCompareUsers, async (req, res) => {
-    try {
-        const usernames = req.validatedUsers;
-        const githubToken =
-            req.query.token || process.env.GITHUB_PAT || null;
-
-        structuredLogger.info('scoring.compare.started');
-
-        const results = await Promise.allSettled(
-            usernames.map(username =>
-                computeContributionScore(username, githubToken)
-            )
-        );
-
-        const comparison = usernames.map((username, index) => {
-            const result = results[index];
-
-            if (result.status === 'fulfilled') {
-                return result.value;
-            }
-
-            return {
-                username,
-                finalScore: 0,
-                error: result.reason?.message || 'Score computation failed'
-            };
-        });
-
-        comparison.sort(
-            (a, b) => (b.finalScore || 0) - (a.finalScore || 0)
-        );
-
-        return res.status(200).json({
-            success: true,
-            comparison,
-            rankedBy: 'finalScore'
-        });
-    } catch (error) {
-        structuredLogger.error('scoring.compare.failed');
-
-        return res.status(500).json({
-            success: false,
-            error: 'Comparison failed',
-            message: error.message
-        });
-    }
-});
+router.get('/compare', validateCompareUsers, (req, res, next) =>
+    queueScore(req, res, next, 'compare', {
+        usernames: req.validatedUsers.map(username => username.toLowerCase())
+    })
+);
 
 // POST /api/contribution/credentials/issue
 // Issue and optionally persist a Verifiable Contribution Credential (JWT required).
@@ -175,6 +109,7 @@ router.post('/credentials/issue', authenticateToken, async (req, res) => {
             persist = true
         } = req.body || {};
 
+        const { issueContributionCredential } = await import('../services/verifiableCredentialService.js');
         const issued = await issueContributionCredential({
             contributor: {
                 did: user.did,
@@ -216,6 +151,7 @@ router.post('/credentials/verify', async (req, res) => {
             expectedEvidence = null
         } = req.body || {};
 
+        const { verifyContributionCredential } = await import('../services/verifiableCredentialService.js');
         const result = await verifyContributionCredential({
             credential,
             expectedContributorDid,

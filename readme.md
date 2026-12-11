@@ -39,6 +39,8 @@ Kinetic evaluates five contribution metrics using its **MSTS engine**: impact, c
 
 ## Architecture Overview
 
+The [Kinetic threat model](docs/THREAT_MODEL.md) maps trust boundaries and risks from contribution intake through payout settlement.
+
 Kinetic is organized as a monorepo consisting of three principal layers, achieving a seamless transition from code contribution to on-chain payout.
 
 ```mermaid
@@ -200,6 +202,8 @@ Refer to the [Flow CLI Documentation](https://developers.flow.com/tools/flow-cli
 ## Features
 
 ### The Contribution Scoring Engine
+
+See the [MSTS technical specification](docs/MSTS_SPECIFICATION.md) for the implemented formulas, worked examples, and score review procedure.
 
 Kinetic moves beyond "vanity metrics" (like commit counts or lines of code) by employing a multi-stage scoring pipeline. The engine evaluates contribution quality and impact, while payout amounts are calculated separately using the resulting PR or organization contributor scores.
 
