@@ -54,6 +54,17 @@ test('a blank CORS list is rejected', () => {
     assert.ok(errorNames({ ...production, CORS_ORIGINS: '   ' }).includes('CORS_ORIGINS'));
 });
 
+test('CORS entries must be origins, not credential-bearing or path URLs', () => {
+    for (const value of [
+        'https://user:secret@app.example',
+        'https://app.example/admin',
+        'https://app.example?debug=true',
+        'https://app.example#fragment',
+    ]) {
+        assert.ok(errorNames({ ...production, CORS_ORIGINS: value }).includes('CORS_ORIGINS'), value);
+    }
+});
+
 test('a comma-separated origin list is accepted', () => {
     const env = { ...production, CORS_ORIGINS: 'https://a.example, https://b.example' };
     assert.deepEqual(validateEnv(env).errors, []);
