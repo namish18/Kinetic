@@ -201,6 +201,8 @@ Refer to the [Flow CLI Documentation](https://developers.flow.com/tools/flow-cli
 
 ### The Contribution Scoring Engine
 
+See the [MSTS technical specification](docs/MSTS_SPECIFICATION.md) for the implemented formulas, worked examples, and score review procedure.
+
 Kinetic moves beyond "vanity metrics" (like commit counts or lines of code) by employing a multi-stage scoring pipeline. The engine evaluates contribution quality and impact, while payout amounts are calculated separately using the resulting PR or organization contributor scores.
 
 
