@@ -53,8 +53,8 @@ const startup = connectDB().then(async () => {
     process.exit(1);
 });
 
-// Seed the active scoring algorithm version.
-ensureAlgorithmVersion()
+// Seed the active scoring algorithm version and include it in shutdown draining.
+const algorithmReady = ensureAlgorithmVersion()
     .then(() => logger.info('scoring.algorithm.ready'))
     .catch(() => logger.error('scoring.algorithm.seed_failed'));
 
@@ -203,6 +203,7 @@ async function shutdown(signal) {
     try {
         // Finish initialization before stopping resources it may have started.
         await startup;
+        await algorithmReady;
 
         // Stop scheduled reconciliation, then stop accepting HTTP work and
         // drain in-flight requests before draining the background worker.
