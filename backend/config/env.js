@@ -70,9 +70,24 @@ function originList(value) {
     const parts = value.split(',').map((part) => part.trim()).filter(Boolean);
     if (parts.length === 0) return 'must list at least one origin';
     for (const part of parts) {
-        const reason = httpUrl(part);
-        // Never echo the offending value back: it may carry credentials.
-        if (reason) return `contains an entry that ${reason}`;
+        let parsed;
+        try {
+            parsed = new URL(part);
+        } catch {
+            return 'must contain only absolute http(s) origins';
+        }
+        // CORS entries are origins, not arbitrary URLs. Reject credentials,
+        // paths, queries and fragments so the allow-list has unambiguous scope.
+        if (
+            !['http:', 'https:'].includes(parsed.protocol) ||
+            parsed.username ||
+            parsed.password ||
+            (parsed.pathname !== '/' && parsed.pathname !== '') ||
+            parsed.search ||
+            parsed.hash
+        ) {
+            return 'must contain only absolute http(s) origins without credentials, paths, queries or fragments';
+        }
     }
     return null;
 }
