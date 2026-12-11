@@ -1,11 +1,12 @@
 import express from 'express';
- feat/107-funding-allocation-formula
 
 
 
 import { authenticateToken } from '../middleware/auth.js';
 import { requireRole, organizationOwnsRepository } from '../middleware/authorization.js';
 import User from '../models/User.js';
+import BackgroundJob from '../models/BackgroundJob.js';
+import { acceptJob, enqueueJob } from '../services/backgroundJobs.js';
 import { proposePayout } from '../services/flowService.js';
 import { getTreasuryBalance } from '../services/flowTreasuryService.js';
 import {
@@ -15,15 +16,12 @@ import {
     toFlowUnits,
 } from '../services/payoutAllocationService.js';
 import { decryptGitHubToken } from '../services/githubTokenService.js';
-feat/107-funding-allocation-formula
 import {
     normalizeGitHubRepository,
     verifyRepositoryAdminAccess,
 } from '../services/githubRepositoryAccessService.js';
-import { computeOrgContributors, DEFAULT_REPUTATION_WEIGHTS } from '../services/contributionService.js';
+import { DEFAULT_REPUTATION_WEIGHTS } from '../services/contributionService.js';
 
-import { verifyRepositoryAdminAccess } from '../services/githubRepositoryAccessService.js';
-import { computeOrgContributors, DEFAULT_REPUTATION_WEIGHTS } from '../services/contributionService.js';
 import {
     createFundingPool,
     depositToPool,
@@ -33,7 +31,6 @@ import {
     settlePoolReservation
 } from '../services/fundingPoolService.js';
 import {
-    indexOrganizationRepositories,
     getOrgIndexedContributions
 } from '../services/multiRepoIndexer.js';
 import {
@@ -41,7 +38,6 @@ import {
     mergeScoringWeights,
     validateScoringWeights
 } from '../config/scoringWeights.js';
- feat/107-funding-allocation-formula
 import {
     validateAddRepository,
     validateRepoIdParam,
@@ -49,18 +45,6 @@ import {
     validateRepoConfig,
     sendValidationError
 } from '../middleware/validate.js';
-
- feat/107-funding-allocation-formula
-import {
-    createFundingPool,
-    depositToPool,
-    updatePoolStatus,
-    getOrgPools
-} from '../services/fundingPoolService.js';
-import {
-    indexOrganizationRepositories,
-    getOrgIndexedContributions
-} from '../services/multiRepoIndexer.js';
 
 const router = express.Router();
 
@@ -97,8 +81,8 @@ router.get('/all', async (req, res) => {
  */
 router.get('/contributors', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
-        const { contributors, recentEvents } = await computeOrgContributors(req.user.id, process.env.GITHUB_PAT);
-        res.json({ success: true, contributors, recentEvents });
+        const job = await enqueueJob('orgContributors', req.user.id, { orgId: req.user.id });
+        return acceptJob(res, job);
     } catch (error) {
         res.status(500).json({ error: 'Server error', message: error.message });
     }
@@ -216,8 +200,8 @@ router.post('/repositories', authenticateToken, requireRole('organization'), val
  */
 router.post('/repositories/index', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
-        const summary = await indexOrganizationRepositories(req.user.id, process.env.GITHUB_PAT);
-        res.json({ success: true, summary });
+        const job = await enqueueJob('orgIndex', req.user.id, { orgId: req.user.id });
+        return acceptJob(res, job);
     } catch (error) {
         res.status(500).json({ error: 'Multi-repo indexing failed', message: error.message });
     }
@@ -340,7 +324,6 @@ router.put('/repositories/:repoId/config', authenticateToken, requireRole('organ
     }
 });
 
-feat/107-funding-allocation-formula
 
 /**
  * GET /api/org/contributions/indexed
@@ -364,15 +347,6 @@ router.get('/contributions/indexed', authenticateToken, requireRole('organizatio
 // ============================================================================
 
 
-/**
- * POST /api/org/payout/propose
- * Calculate proportional allocations against configured repository pools
- * and the live Flow treasury balance, then submit per-wallet proposals.
- */
-feat/107-funding-allocation-formula
-// Organization funding pool management
-
-
 router.post('/pools', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
         const { name, description, assetType } = req.body;
@@ -389,7 +363,6 @@ router.post('/pools', authenticateToken, requireRole('organization'), async (req
     }
 });
 
- feat/107-funding-allocation-formula
 
 /**
  * POST /api/org/pools/:poolId/deposit
@@ -412,7 +385,6 @@ router.post('/pools/:poolId/deposit', authenticateToken, requireRole('organizati
     }
 });
 
-feat/107-funding-allocation-formula
 
 /**
  * GET /api/org/pools
@@ -428,7 +400,6 @@ router.get('/pools', authenticateToken, requireRole('organization'), async (req,
     }
 });
 
- feat/107-funding-allocation-formula
 /**
  * PATCH /api/org/pools/:poolId
  * Update funding pool lifecycle status (active | paused | closed)
@@ -448,34 +419,6 @@ router.patch('/pools/:poolId', authenticateToken, requireRole('organization'), a
         res.status(400).json({ error: error.message });
     }
 });
- feat/107-funding-allocation-formula
-
-// Multi-repository contribution indexing
-router.post('/repositories/index', authenticateToken, requireRole('organization'), async (req, res) => {
-    try {
-        const summary = await indexOrganizationRepositories(req.user.id, process.env.GITHUB_PAT);
-        res.json({ success: true, summary });
-    } catch (error) {
-        res.status(500).json({ error: 'Multi-repo indexing failed', message: error.message });
-    }
-});
-
-router.get('/contributions/indexed', authenticateToken, requireRole('organization'), async (req, res) => {
-    try {
-        const { repoId, contributor } = req.query;
-        const contributions = await getOrgIndexedContributions(req.user.id, {
-            repoId,
-            contributorUsername: contributor
-        });
-        res.json({ success: true, count: contributions.length, contributions });
-    } catch (error) {
-        res.status(500).json({ error: 'Server error', message: error.message });
-    }
-});
-
-router.post('/payout/propose', authenticateToken, requireRole('organization'), async (req, res) => {
-    try {
-
 
 // ============================================================================
 // PAYOUT PROPOSAL ROUTE (ALLOCATION BASED, OPTIONALLY BACKED BY A FUNDING POOL)
@@ -493,7 +436,7 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
  */
 router.post('/payout/propose', authenticateToken, requireRole('organization'), async (req, res) => {
     try {
-        const { poolId, epochId = 'epoch-default' } = req.body || {};
+        const { poolId, epochId = 'epoch-default', scoringJobId } = req.body || {};
         const organization = await User.findById(req.user.id);
         if (!organization) return res.status(404).json({ error: "Organization account not found" });
         if (organization.role !== "organization") {
@@ -509,6 +452,22 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
             return res.status(400).json({ error: "Configured funding pools total zero FLOW" });
         }
 
+        if (scoringJobId == null) {
+            const job = await enqueueJob('orgContributors', req.user.id, { orgId: req.user.id });
+            return acceptJob(res, job);
+        }
+        if (typeof scoringJobId !== 'string') {
+            return res.status(400).json({ error: 'Invalid scoring job ID' });
+        }
+        const scoringJob = await BackgroundJob.findOne({
+            _id: scoringJobId, owner: req.user.id, type: 'orgContributors',
+            status: 'succeeded', expiresAt: { $gt: new Date() },
+            updatedAt: { $gte: new Date(Date.now() - 5 * 60_000) }
+        }).lean();
+        if (!scoringJob) {
+            return res.status(409).json({ error: 'A completed organization scoring job is required' });
+        }
+
         const treasuryBalance = await getTreasuryBalance();
         const treasuryUnits = toFlowUnits(treasuryBalance);
         const availableUnits = configuredPoolUnits < treasuryUnits ? configuredPoolUnits : treasuryUnits;
@@ -520,7 +479,7 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
             });
         }
 
-        const { contributors } = await computeOrgContributors(req.user.id, process.env.GITHUB_PAT);
+        const { contributors } = scoringJob.result;
         if (!Array.isArray(contributors) || contributors.length === 0) {
             return res.status(400).json({ error: "No eligible contributors were found" });
         }
@@ -633,7 +592,6 @@ router.post('/payout/propose', authenticateToken, requireRole('organization'), a
     }
 });
 
- feat/107-funding-allocation-formula
 // The old endpoint name implied that it executed transfers. Keep it explicit
 // that proposals must now be created first and executed through the lifecycle API.
 
@@ -648,9 +606,6 @@ router.post('/payout/execute', authenticateToken, requireRole('organization'), (
         error: "This endpoint no longer creates or executes payouts. Use POST /api/org/payout/propose to create proposals.",
     });
 });
-
- feat/107-funding-allocation-formula
-export default router;
 
 export default router;
 

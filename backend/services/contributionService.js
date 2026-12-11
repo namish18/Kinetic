@@ -815,7 +815,7 @@ export async function computeContributionScore(username, token, options = {}) {
 /**
  * Computes contributors for an organization based on its tracked repositories
  */
-export async function computeOrgContributors(orgId, token) {
+export async function computeOrgContributors(orgId, token, { throwOnError = false } = {}) {
     const githubToken = token || process.env.GITHUB_PAT;
 
     const headers = {
@@ -995,6 +995,7 @@ export async function computeOrgContributors(orgId, token) {
         };
 
     } catch (error) {
+        if (throwOnError) throw error;
         console.error('Org contributors error:', error);
         return { contributors: [], recentEvents: [] };
     }
