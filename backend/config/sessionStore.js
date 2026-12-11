@@ -20,6 +20,7 @@ import session from 'express-session';
 import mongoose from 'mongoose';
 
 const COLLECTION = 'sessions';
+let indexesPromise;
 
 const sessionSchema = new mongoose.Schema(
     {
@@ -36,12 +37,13 @@ const sessionSchema = new mongoose.Schema(
  */
 function getModel() {
     const Model = mongoose.models.Session || mongoose.model('Session', sessionSchema);
-    // The TTL index is created on first use; syncIndexes is bounded by the
-    // driver and does not block the request path after the first call.
-    Model.createIndexes().catch(() => {
-        // Index creation is an optimisation, not a correctness requirement:
-        // expired rows are still filtered out on read.
-    });
+    // Create the TTL index once per process, not on every session operation.
+    if (!indexesPromise) {
+        indexesPromise = Model.createIndexes().catch(() => {
+            // Expired rows are still filtered out on read if TTL index creation fails.
+            indexesPromise = null;
+        });
+    }
     return Model;
 }
 
