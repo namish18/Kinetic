@@ -1,3 +1,4 @@
+import { logger as structuredLogger } from '../services/logger.js';
 /**
  * Passport GitHub OAuth Strategy
  *
@@ -73,18 +74,17 @@ passport.use(
                     if (sessionRole && user.role !== sessionRole) {
                         user.role = sessionRole;
                         changed = true;
-                        console.log(`🔄 Existing user @${user.github} role updated → ${sessionRole}`);
+                        structuredLogger.info('auth.oauth.role_updated');
                     }
                     if (changed) await user.save();
                     if (!encryptedAccessToken) {
-                        console.warn('GitHub token encryption is not configured; repository administration checks will remain unavailable.');
+                        structuredLogger.warn('auth.oauth.token_encryption_unavailable');
                     }
-                    console.log(`✅ Existing user: @${user.github}  DID: ${user.did}`);
+                    structuredLogger.info('auth.oauth.user_found');
                     return done(null, user);
                 }
 
                 // ── New user: create record without server-derived private keys (DID-01) ──
-                console.log(`\n🆕 New user: @${profile.username} — created under Contributor-Controlled Identity`);
 
                 user = await User.create({
                     githubId: profile.id,
@@ -98,11 +98,11 @@ passport.use(
                     role: sessionRole,
                     ...(encryptedAccessToken && { githubAccessTokenEncrypted: encryptedAccessToken }),
                 });
-                console.log(`   ✅ MongoDB record created for @${user.github} as ${sessionRole} (DID pending contributor registration)\n`);
+                structuredLogger.info('auth.oauth.user_created');
 
                 return done(null, user);
             } catch (error) {
-                console.error('❌ GitHub OAuth / DID pipeline error:', error);
+                structuredLogger.error('auth.oauth.pipeline_failed');
                 return done(error, null);
             }
         }

@@ -1,3 +1,4 @@
+import { logger as structuredLogger } from '../services/logger.js';
 /**
  * Contribution Scoring API Routes
  *
@@ -31,25 +32,58 @@ async function queueScore(req, res, next, type, payload, owner = null) {
         if (token && (process.env.GITHUB_TOKEN_ENCRYPTION_KEY || '').trim().length < 32) {
             return res.status(503).json({ error: 'Queued GitHub token use requires token encryption' });
         }
-        const tokenFingerprint = token ? createHash('sha256').update(token).digest('hex') : null;
+
+        const tokenFingerprint = token
+            ? createHash('sha256').update(token).digest('hex')
+            : null;
+
         const encryptedToken = token ? encryptGitHubToken(token) : undefined;
-        const job = await enqueueJob(type, owner, { ...payload, encryptedToken }, [payload, tokenFingerprint]);
+
+        structuredLogger.info('scoring.job.enqueue.started');
+
+        const job = await enqueueJob(
+            type,
+            owner,
+            { ...payload, encryptedToken },
+            [payload, tokenFingerprint]
+        );
+
+        structuredLogger.info('scoring.job.enqueue.completed');
+
         return acceptJob(res, job);
     } catch (error) {
+        structuredLogger.error('scoring.job.enqueue.failed');
         return next(error);
     }
 }
 
-router.get('/score/:username', validateGithubUsernameParam('username'), (req, res, next) =>
-    queueScore(req, res, next, 'score', { username: req.params.username.toLowerCase() })
+// GET /api/contribution/score/:username
+router.get(
+    '/score/:username',
+    validateGithubUsernameParam('username'),
+    (req, res, next) =>
+        queueScore(req, res, next, 'score', {
+            username: req.params.username.toLowerCase()
+        })
 );
 
+// GET /api/contribution/me
 router.get('/me', authenticateToken, (req, res, next) =>
-    queueScore(req, res, next, 'score', { username: req.user.github.toLowerCase() }, req.user.id)
+    queueScore(
+        req,
+        res,
+        next,
+        'score',
+        { username: req.user.github.toLowerCase() },
+        req.user.id
+    )
 );
 
+// GET /api/contribution/compare?users=user1,user2
 router.get('/compare', validateCompareUsers, (req, res, next) =>
-    queueScore(req, res, next, 'compare', { usernames: req.validatedUsers.map(username => username.toLowerCase()) })
+    queueScore(req, res, next, 'compare', {
+        usernames: req.validatedUsers.map(username => username.toLowerCase())
+    })
 );
 
 // POST /api/contribution/credentials/issue

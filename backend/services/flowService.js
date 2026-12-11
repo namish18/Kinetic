@@ -1,6 +1,7 @@
 import * as fcl from '@onflow/fcl';
 import { SHA3 } from 'sha3';
 import EC from 'elliptic';
+import { logger } from './logger.js';
 
 const ec = new EC.ec('p256');
 fcl.config({ "accessNode.api": "https://rest-testnet.onflow.org", "flow.network": "testnet" });
@@ -51,6 +52,7 @@ async function mutateAndSeal(cadence, args) {
         cadence, args, payer: authorizationFunction, proposer: authorizationFunction,
         authorizations: [authorizationFunction], limit: 999,
     });
+    logger.info('flow.transaction.submitted', { transactionId });
     const details = await fcl.tx(transactionId).onceSealed();
     if (details?.errorMessage) throw new Error(details.errorMessage);
     if (details?.statusString && details.statusString !== "SEALED") {

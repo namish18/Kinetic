@@ -1,11 +1,12 @@
 import crypto from 'crypto';
+import { attachVerifiedDelivery, logger } from '../services/logger.js';
 
 export const verifyWebhookSignature = (req, res, next) => {
   const signature = req.headers['x-hub-signature-256'];
   const secret = process.env.GITHUB_WEBHOOK_SECRET;
 
   if (!secret) {
-    console.error('GITHUB_WEBHOOK_SECRET is not configured.');
+    logger.error('webhook.signing_secret.missing');
     return res.status(500).json({ error: 'Server configuration error.' });
   }
 
@@ -27,6 +28,7 @@ export const verifyWebhookSignature = (req, res, next) => {
     return res.status(401).json({ error: 'Invalid webhook signature.' });
   }
 
+  attachVerifiedDelivery(req.get('X-GitHub-Delivery'));
   next();
 };
 

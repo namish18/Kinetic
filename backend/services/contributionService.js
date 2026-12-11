@@ -1,3 +1,4 @@
+import { logger } from './logger.js';
 /**
  * Contribution Scoring Service — based on contribution_algo.md
  *
@@ -197,7 +198,7 @@ export async function getContributorReputation(username, token, customWeights = 
         }, customWeights);
     }
     catch (err) {
-        console.error(`Failed to fetch contributor reputation for ${username}:`, err.message);
+        logger.error('scoring.reputation.fetch_failed');
         return {
             reputation: 0,
             evidence: { acceptedPRs: 0, avgReviewScore: 0, historicalImpact: 0, consistency: 0, lastCalculated: new Date() },
@@ -659,11 +660,8 @@ export async function computeContributionScore(username, token, options = {}) {
                         configurationSnapshot,
                         score: prPoints
                     });
-                } catch (err) {
-                    console.error(
-                        `Failed to generate contribution evidence for PR #${record.prData.number}:`,
-                        err.message
-                    );
+                } catch {
+                    logger.warn('scoring.evidence.create_failed', { prNumber: record.prData.number });
                 }
             }
 
@@ -686,11 +684,8 @@ export async function computeContributionScore(username, token, options = {}) {
                     },
                     { upsert: true, new: true, setDefaultsOnInsert: true }
                 );
-            } catch (dbErr) {
-                console.error(
-                    'Failed to persist contribution score:',
-                    dbErr.message
-                );
+            } catch {
+                logger.warn('scoring.score.write_failed', { prNumber: record.prData.number });
             }
 
             const scorePersisted = Boolean(scoreRecord);
@@ -767,12 +762,7 @@ export async function computeContributionScore(username, token, options = {}) {
             user.reputation = contributorReputation;
             user.reputationEvidence = repEvidence;
 
-            await user.save().catch(err =>
-                console.warn(
-                    'Could not persist user reputation:',
-                    err.message
-                )
-            );
+            await user.save().catch(() => logger.warn('scoring.reputation.write_failed'));
         }
 
         const finalScore = Math.min(
@@ -799,7 +789,7 @@ export async function computeContributionScore(username, token, options = {}) {
         };
 
     } catch (error) {
-        console.error('Error computing score:', error);
+        logger.error('scoring.contribution.failed');
 
         return {
             username,
@@ -995,8 +985,10 @@ export async function computeOrgContributors(orgId, token, { throwOnError = fals
         };
 
     } catch (error) {
+        logger.error('scoring.organization.failed');
+      
         if (throwOnError) throw error;
-        console.error('Org contributors error:', error);
+      
         return { contributors: [], recentEvents: [] };
     }
 }

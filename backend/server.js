@@ -2,6 +2,7 @@
 import './config/loadEnv.js'; // Must stay first: validates configuration before other modules load.
 
 import express from 'express';
+import { apiErrorHandler, logger, requestLogger } from './services/logger.js';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -52,10 +53,12 @@ connectDB().then(async () => {
 
 // Seed the active scoring algorithm version.
 ensureAlgorithmVersion()
-    .then(v => console.log(`Algorithm version active: ${v.version}`))
-    .catch(e => console.error('Algorithm version seed failed:', e.message));
+    .then(() => logger.info('scoring.algorithm.ready'))
+    .catch(() => logger.error('scoring.algorithm.seed_failed'));
 
 const app = express();
+
+app.use('/api', requestLogger);
 
 app.use(
     session({
@@ -127,27 +130,27 @@ app.get('/api', (_req, res) => {
     });
 });
 
+app.use(apiErrorHandler);
+
 const PORT = process.env.PORT || 5000;
 
 // Only start the HTTP listener when server.js is executed directly.
 if (process.env.NODE_ENV !== 'test') {
     app.listen(PORT, () => {
-        console.log(
-            `Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`
-        );
+        logger.info('server.listening', { port: Number(PORT) });
     });
 }
 
 // Graceful shutdown
-async function shutdown(signal) {
-    console.log(`\n${signal} received — shutting down gracefully...`);
+async function shutdown() {
+    logger.info('server.shutdown');
     stopRepositorySync();
     await stopBackgroundWorker();
     await stopHelia();
     process.exit(0);
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
 
 export default app;

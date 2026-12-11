@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { logger as structuredLogger, withLogContext } from './logger.js';
 import { syncRegisteredRepositories } from './repositorySyncService.js';
 
 export const DEFAULT_REPOSITORY_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -19,27 +21,30 @@ export function startRepositorySyncScheduler({
     intervalMs = repositorySyncInterval(),
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval,
-    logger = console
+    logger = structuredLogger
 } = {}) {
     let running = false;
 
     const run = async () => {
         if (running) return;
         running = true;
-        try {
-            const result = await sync();
-            logger.info?.('[repository-sync] Completed', {
-                repositoryCount: result.repositoryCount ?? 0,
-                newEvents: result.newEvents ?? 0,
-                alreadyIndexed: result.alreadyIndexed ?? 0,
-                stale: result.stale ?? false,
-                partial: result.partial ?? false
-            });
-        } catch (error) {
-            logger.error?.('[repository-sync] Failed:', error.message);
-        } finally {
-            running = false;
-        }
+        return withLogContext({ jobId: randomUUID() }, async () => {
+            try {
+                logger.info?.('repository_sync.started');
+                const result = await sync();
+                logger.info?.('repository_sync.completed', {
+                    repositoryCount: result.repositoryCount ?? 0,
+                    newEvents: result.newEvents ?? 0,
+                    alreadyIndexed: result.alreadyIndexed ?? 0,
+                    stale: result.stale ?? false,
+                    partial: result.partial ?? false
+                });
+            } catch {
+                logger.error?.('repository_sync.failed');
+            } finally {
+                running = false;
+            }
+        });
     };
 
     const timer = setIntervalFn(run, intervalMs);

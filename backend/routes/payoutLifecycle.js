@@ -1,3 +1,4 @@
+import { logger as structuredLogger } from '../services/logger.js';
 import express from "express";
 import { authenticateToken } from "../middleware/auth.js";
 import { requireRole } from "../middleware/authorization.js";
@@ -51,7 +52,7 @@ router.get("/:payoutId", authenticateToken, requireRole("organization"), async (
         if (!record) return res.status(404).json({ error: "Payout proposal not found" });
         return res.json({ success: true, ...toResponse(record, threshold) });
     } catch (error) {
-        console.error("Payout status error:", error);
+        structuredLogger.error('payout.status.failed');
         return res.status(500).json({ error: "Unable to retrieve payout status", message: error.message });
     }
 });
@@ -91,7 +92,7 @@ router.post("/:payoutId/approve", authenticateToken, requireRole("organization")
             transactionId: transaction.transactionId,
         });
     } catch (error) {
-        console.error("Payout approval error:", error);
+        structuredLogger.error('payout.approval.failed');
         return res.status(500).json({ error: "Payout approval failed", message: error.message });
     }
 });
@@ -127,7 +128,7 @@ router.post("/:payoutId/cancel", authenticateToken, requireRole("organization"),
             transactionId: transaction.transactionId,
         });
     } catch (error) {
-        console.error("Payout rejection error:", error);
+        structuredLogger.error('payout.rejection.failed');
         return res.status(500).json({ error: "Payout rejection failed", message: error.message });
     }
 });
@@ -168,7 +169,7 @@ router.post("/:payoutId/execute", authenticateToken, requireRole("organization")
             transactionId: transaction.transactionId,
         });
     } catch (error) {
-        console.error("Payout execution error:", error);
+        structuredLogger.error('payout.execution.failed');
         return res.status(500).json({ error: "Payout execution failed", message: error.message });
     }
 });
