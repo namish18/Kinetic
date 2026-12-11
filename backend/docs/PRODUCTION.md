@@ -57,13 +57,15 @@ Secret rules: at least 32 bytes, at least 8 distinct characters, not a known pla
 CORS_ORIGINS=https://app.kinetic.example,https://staging.kinetic.example
 ```
 
-Every entry must include the scheme. A bare host such as `app.kinetic.example` is rejected, and so is `localhost:3000` — the list is for browser origins a real user reaches.
+Every entry must include the scheme and contain only an origin (no credentials, path, query or fragment). A bare host such as `app.kinetic.example` is rejected.
 
 ## 4. Optional variables
 
 | Variable | Range | Default | Notes |
 |---|---|---|---|
 | `PORT` | 1–65535 | 5000 | |
+| `LOG_LEVEL` | `debug`, `info`, `warn`, `error`, `silent` | `info` | Structured backend log verbosity |
+| `REPOSITORY_SYNC_INTERVAL_MS` | positive integer | 21600000 (6 hours) | Background repository reconciliation interval |
 | `GITHUB_PAT` | token | — | Without it Proof-of-Build cannot be verified and no contribution is scored. Boot warns |
 | `GITHUB_CALLBACK_URL` | https URL | — | Must match the callback registered on the GitHub app |
 | `FRONTEND_URL` | http(s) URL | `http://localhost:3000` | Development CORS fallback only |
@@ -142,11 +144,12 @@ Use `/health` for restart decisions and `/health/ready` for load-balancer regist
 On `SIGTERM` or `SIGINT`:
 
 1. A hard deadline starts (`SHUTDOWN_TIMEOUT_MS`), so a wedged connection cannot outlive the orchestrator's grace period unnoticed.
-2. The repository sync scheduler stops, so no new background work begins.
-3. Idle keep-alive sockets are closed, then `server.close()` waits for in-flight requests to finish.
-4. The Helia node stops.
-5. The MongoDB connection closes.
-6. The process exits `0`.
+2. The repository sync scheduler stops and waits for its active reconciliation to finish.
+3. The HTTP listener stops accepting new requests and drains in-flight requests.
+4. The background worker stops accepting jobs and waits for its active job to finish.
+5. The Helia node stops.
+6. The MongoDB connection closes.
+7. The process exits `0`.
 
 If any step throws, or the deadline passes, the process exits `1`. A second signal is ignored, so a repeated `Ctrl-C` cannot start a second teardown.
 
