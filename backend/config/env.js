@@ -65,6 +65,43 @@ function flowPrivateKey(value) {
     return /^(0x)?[0-9a-fA-F]{64}$/.test(value) ? null : 'must be 64 hexadecimal characters';
 }
 
+/** Comma-separated absolute http(s) origins, as needed by the CORS allow-list (SEC-12). */
+function originList(value) {
+    const parts = value.split(',').map((part) => part.trim()).filter(Boolean);
+    if (parts.length === 0) return 'must list at least one origin';
+    for (const part of parts) {
+        let parsed;
+        try {
+            parsed = new URL(part);
+        } catch {
+            return 'must contain only absolute http(s) origins';
+        }
+        // CORS entries are origins, not arbitrary URLs. Reject credentials,
+        // paths, queries and fragments so the allow-list has unambiguous scope.
+        if (
+            !['http:', 'https:'].includes(parsed.protocol) ||
+            parsed.username ||
+            parsed.password ||
+            (parsed.pathname !== '/' && parsed.pathname !== '') ||
+            parsed.search ||
+            parsed.hash
+        ) {
+            return 'must contain only absolute http(s) origins without credentials, paths, queries or fragments';
+        }
+    }
+    return null;
+}
+
+/** Whole number within an inclusive range, used for durations and hop counts. */
+function wholeNumberInRange(min, max, label) {
+    return (value) => {
+        const isValid = /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
+        return isValid ? null : `must be a whole number from ${min} to ${max} (${label})`;
+    };
+}
+
+const ONE_DAY_MS = 1000 * 60 * 60 * 24;
+
 const RULES = {
     MONGODB_URI: { required: true, check: mongodbUri },
     GITHUB_CLIENT_ID: { required: true, check: issuedCredential },
@@ -80,6 +117,11 @@ const RULES = {
     FLOW_ADDRESS: { check: flowAddress },
     FLOW_CONTRACT_ADDRESS: { check: flowAddress },
     FLOW_PRIVATE_KEY: { check: flowPrivateKey },
+    CORS_ORIGINS: { check: originList },
+    SESSION_STORE: { check: (value) => (value === 'mongo' ? null : "must be 'mongo' when set") },
+    SESSION_MAX_AGE_MS: { check: wholeNumberInRange(60000, 1000 * 60 * 60 * 24 * 30, 'session lifetime') },
+    TRUST_PROXY_HOPS: { check: wholeNumberInRange(0, 16, 'reverse proxies in front of the app') },
+    SHUTDOWN_TIMEOUT_MS: { check: wholeNumberInRange(1000, 120000, 'graceful shutdown budget') },
 };
 
 function checkValue(value, { required, check }) {
@@ -118,9 +160,30 @@ export function validateEnv(env) {
         errors.push({ name: 'FLOW_ADDRESS', reason: 'is required when FLOW_PRIVATE_KEY or FLOW_CONTRACT_ADDRESS is set' });
     }
 
+    // Production must name its origins explicitly; falling back to localhost in a
+    // deployment would silently lock every real browser out (SEC-12).
+    if (env.NODE_ENV === 'production' && !env.CORS_ORIGINS) {
+        errors.push({ name: 'CORS_ORIGINS', reason: 'is required when NODE_ENV is production, because the development localhost fallback must not reach a deployment' });
+    }
+
+    // A production deployment that keeps sessions in process memory loses every
+    // login on restart and cannot scale past one instance.
+    if (env.NODE_ENV === 'production' && env.SESSION_STORE !== 'mongo') {
+        errors.push({ name: 'SESSION_STORE', reason: "must be set to 'mongo' when NODE_ENV is production, so sessions survive a restart" });
+    }
+
     const warnings = [];
     if (!env.FLOW_PRIVATE_KEY) warnings.push('FLOW_PRIVATE_KEY is not set, so on-chain payout transactions will fail until it is configured.');
     if (!env.GITHUB_PAT) warnings.push('GITHUB_PAT is not set, so Proof-of-Build cannot be verified and new contributions will not be scored.');
+    if (env.NODE_ENV !== 'production') {
+        warnings.push('NODE_ENV is not production, so cookies are not marked secure and CORS falls back to FRONTEND_URL. Do not deploy this configuration.');
+    }
+    if (env.NODE_ENV === 'production' && env.TRUST_PROXY_HOPS === undefined) {
+        warnings.push('TRUST_PROXY_HOPS is not set, so the app assumes one reverse proxy. Set it to 0 when the app terminates TLS itself.');
+    }
+    if (env.SESSION_MAX_AGE_MS && Number(env.SESSION_MAX_AGE_MS) > ONE_DAY_MS * 7) {
+        warnings.push('SESSION_MAX_AGE_MS is longer than seven days, which keeps a stolen cookie usable for that long.');
+    }
 
     return { errors, warnings };
 }

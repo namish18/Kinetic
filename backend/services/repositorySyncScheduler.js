@@ -23,12 +23,11 @@ export function startRepositorySyncScheduler({
     clearIntervalFn = clearInterval,
     logger = structuredLogger
 } = {}) {
-    let running = false;
+    let runningPromise = null;
 
-    const run = async () => {
-        if (running) return;
-        running = true;
-        return withLogContext({ jobId: randomUUID() }, async () => {
+    const run = () => {
+        if (runningPromise) return runningPromise;
+        runningPromise = withLogContext({ jobId: randomUUID() }, async () => {
             try {
                 logger.info?.('repository_sync.started');
                 const result = await sync();
@@ -41,15 +40,20 @@ export function startRepositorySyncScheduler({
                 });
             } catch {
                 logger.error?.('repository_sync.failed');
-            } finally {
-                running = false;
             }
+        }).finally(() => {
+            runningPromise = null;
         });
+        return runningPromise;
     };
 
     const timer = setIntervalFn(run, intervalMs);
     timer.unref?.();
     void run();
 
-    return () => clearIntervalFn(timer);
+    // Stop future runs and wait for the active reconciliation to finish.
+    return async () => {
+        clearIntervalFn(timer);
+        if (runningPromise) await runningPromise;
+    };
 }

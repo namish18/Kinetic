@@ -220,7 +220,15 @@ describe('validateEnv: Flow is optional but must be coherent', () => {
     });
 
     it('does not warn when a private key is configured', () => {
-        const configured = validEnv({ FLOW_ADDRESS, FLOW_PRIVATE_KEY: FLOW_KEY, GITHUB_PAT: 'ghp_0123456789abcdefghijklmnopqrstuvwxyz' });
+        const configured = validEnv({
+            NODE_ENV: 'production',
+            CORS_ORIGINS: 'https://app.kinetic.example.org',
+            SESSION_STORE: 'mongo',
+            TRUST_PROXY_HOPS: '1',
+            FLOW_ADDRESS,
+            FLOW_PRIVATE_KEY: FLOW_KEY,
+            GITHUB_PAT: 'ghp_0123456789abcdefghijklmnopqrstuvwxyz'
+        });
         assert.deepEqual(validateEnv(configured).warnings, []);
     });
 

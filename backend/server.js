@@ -2,6 +2,7 @@
 import './config/loadEnv.js'; // Must stay first: validates configuration before other modules load.
 
 import express from 'express';
+import mongoose from 'mongoose';
 import { apiErrorHandler, logger, requestLogger } from './services/logger.js';
 import cors from 'cors';
 import path from 'path';
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'url';
 import passport from 'passport';
 import session from 'express-session';
 import connectDB from './config/connectdb.js';
+import { MongoSessionStore } from './config/sessionStore.js';
 
 import './config/passport.js';
 
@@ -38,7 +40,7 @@ import { backgroundJobHandlers } from './services/backgroundJobHandlers.js';
 let stopBackgroundWorker = async () => {};
 let stopRepositorySync = () => {};
 
-connectDB().then(async () => {
+const startup = connectDB().then(async () => {
     if (process.env.NODE_ENV !== 'test') {
         await BackgroundJob.init();
         stopBackgroundWorker = startBackgroundWorker(backgroundJobHandlers);
@@ -47,12 +49,12 @@ connectDB().then(async () => {
         });
     }
 }).catch(error => {
-    console.error('Background job startup failed:', error.message);
+    logger.error('server.startup.failed', { message: error.message });
     process.exit(1);
 });
 
-// Seed the active scoring algorithm version.
-ensureAlgorithmVersion()
+// Seed the active scoring algorithm version and include it in shutdown draining.
+const algorithmReady = ensureAlgorithmVersion()
     .then(() => logger.info('scoring.algorithm.ready'))
     .catch(() => logger.error('scoring.algorithm.seed_failed'));
 
@@ -60,13 +62,35 @@ const app = express();
 
 app.use('/api', requestLogger);
 
-app.use(
-    session({
-        secret: process.env.SESSION_SECRET,
-        resave: false,
-        saveUninitialized: false,
-    })
-);
+const isProduction = process.env.NODE_ENV === 'production';
+const proxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 1);
+app.set('trust proxy', proxyHops);
+
+const allowedOrigins = (isProduction ? process.env.CORS_ORIGINS : (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || 'http://localhost:3000'))
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+const sessionMaxAgeMs = Number(process.env.SESSION_MAX_AGE_MS || 86400000);
+const usePersistentSessions = isProduction || process.env.SESSION_STORE === 'mongo';
+const sessionOptions = {
+    name: 'kinetic.sid',
+    secret: process.env.SESSION_SECRET,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isProduction,
+        maxAge: sessionMaxAgeMs,
+    },
+};
+if (usePersistentSessions) {
+    sessionOptions.store = new MongoSessionStore({ ttlMs: sessionMaxAgeMs });
+} else {
+    logger.warn('session.memory_store.development_only');
+}
+app.use(session(sessionOptions));
 
 app.use(
     express.json({
@@ -80,10 +104,20 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use(
     cors({
-        origin: process.env.FRONTEND_URL || 'http://localhost:3000',
+        origin: allowedOrigins,
         credentials: true,
     })
 );
+
+// Production requests must arrive over TLS. Health probes are intentionally
+// exempt so load balancers can check a container before TLS termination is ready.
+const HEALTH_PATHS = new Set(['/health', '/health/ready']);
+if (isProduction) {
+    app.use((req, res, next) => {
+        if (req.secure || HEALTH_PATHS.has(req.path)) return next();
+        return res.status(403).json({ error: 'HTTPS is required in production.' });
+    });
+}
 
 app.use(passport.initialize());
 app.use(passport.session());
@@ -98,10 +132,22 @@ app.use('/api/org/treasury', treasuryAccountingRoutes);
 app.use('/api/webhook', webhookRoutes);
 app.use('/api/jobs', jobRoutes);
 
-app.get('/health', (req, res) => {
+app.get('/health', (_req, res) => {
     res.status(200).json({
         status: 'ok',
-        message: 'Kinetic Backend is healthy',
+        uptimeSeconds: Math.round(process.uptime()),
+        environment: process.env.NODE_ENV || 'development',
+    });
+});
+
+app.get('/health/ready', (_req, res) => {
+    const mongoConnected = mongoose.connection.readyState === 1;
+    res.status(mongoConnected ? 200 : 503).json({
+        status: mongoConnected ? 'ready' : 'not-ready',
+        checks: {
+            mongo: mongoConnected ? 'up' : 'down',
+            sessionStore: usePersistentSessions ? 'mongo' : 'memory',
+        },
     });
 });
 
@@ -135,22 +181,53 @@ app.use(apiErrorHandler);
 const PORT = process.env.PORT || 5000;
 
 // Only start the HTTP listener when server.js is executed directly.
+const SHUTDOWN_TIMEOUT_MS = Number(process.env.SHUTDOWN_TIMEOUT_MS || 10000);
+let server;
 if (process.env.NODE_ENV !== 'test') {
-    app.listen(PORT, () => {
+    server = app.listen(PORT, () => {
         logger.info('server.listening', { port: Number(PORT) });
     });
 }
 
-// Graceful shutdown
-async function shutdown() {
-    logger.info('server.shutdown');
-    stopRepositorySync();
-    await stopBackgroundWorker();
-    await stopHelia();
-    process.exit(0);
+let shuttingDown = false;
+async function shutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info('server.shutdown.started', { signal });
+    const deadline = setTimeout(() => {
+        logger.error('server.shutdown.timeout', { timeoutMs: SHUTDOWN_TIMEOUT_MS });
+        process.exit(1);
+    }, SHUTDOWN_TIMEOUT_MS);
+    deadline.unref();
+
+    try {
+        // Finish initialization before stopping resources it may have started.
+        await startup;
+        await algorithmReady;
+
+        // Stop scheduled reconciliation, then stop accepting HTTP work and
+        // drain in-flight requests before draining the background worker.
+        await stopRepositorySync();
+        if (server) {
+            await new Promise((resolve, reject) => {
+                server.close((error) => error ? reject(error) : resolve());
+                server.closeIdleConnections?.();
+            });
+        }
+        await stopBackgroundWorker();
+
+        await stopHelia();
+        await mongoose.connection.close(false);
+        clearTimeout(deadline);
+        logger.info('server.shutdown.completed');
+        process.exit(0);
+    } catch (error) {
+        logger.error('server.shutdown.failed', { message: error.message });
+        process.exit(1);
+    }
 }
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
 
 export default app;
