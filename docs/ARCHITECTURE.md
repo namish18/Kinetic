@@ -36,7 +36,7 @@ The Vite/React application is under `frontend/src`. Its current entry point is `
 The browser:
 - presents the Kinetic interface and identity-key management controls;
 - calls backend endpoints for account and platform operations;
-- can hold the contributor-generated identity private key in browser-managed storage, depending on the identity flow.
+- generates the contributor's Ed25519 key pair in the browser and stores the private key encrypted in browser local storage (AES-256-GCM with a PBKDF2-SHA-256-derived key); encrypted backup export/import is also implemented.
 
 The frontend is not the authority for contribution scores, eligibility, funding-epoch state or treasury state. The backend and Flow contract perform those operations. Some visible dashboard cards and sample values in `App.jsx` are hard-coded demonstration content; they must not be interpreted as live API-backed balances or proof results.
 
@@ -94,7 +94,7 @@ The worker runs in the same Node process as Express. MongoDB stores queue state;
 
 ### 2.6 Identity and verifiable credentials
 
-`didService.js` constructs W3C-style `did:key` identifiers from Ed25519 public keys, builds DID documents, verifies detached signatures and publishes identity documents using Helia. The current contributor-controlled registration route accepts a public key and proof-of-possession signature; the backend should not receive or store the contributor's private key.
+`didService.js` constructs W3C-style `did:key` identifiers from Ed25519 public keys, builds DID documents, verifies detached signatures and publishes identity documents using Helia. The current contributor-controlled registration route accepts a public key and proof-of-possession signature; the backend should not receive or store the contributor's private key. The frontend key vault encrypts the private key locally and supports encrypted backup, rotation and revocation.
 
 `verifiableCredentialService.js` issues and verifies contribution credentials. User identity references and credential records are persisted in MongoDB; the identity document is also published to IPFS when the Helia write succeeds.
 
@@ -118,7 +118,7 @@ Funding configuration and allocation are handled by:
 
 `flowService.js` uses Flow Client Library (FCL) and Cadence transactions against Flow Testnet. It submits proposals, reads payout state, and submits approval, cancellation and execution transactions. The configured backend Flow signer is used for transaction authorization. The Cadence contract is the on-chain authority for treasury balances, reservations, signer permissions, approval thresholds and transfers.
 
-Important distinction: the repository contains more than one contribution/funding path. The GitHub webhook handler has a direct merged-PR score-and-propose-payout path. The indexed scoring APIs and funding-epoch workflow are separate paths: score/compare requests enqueue jobs, while epoch finalization stores eligibility and score snapshots. Do not assume that epoch finalization automatically creates and executes Flow payouts; payout lifecycle operations are exposed separately.
+Important distinction: the repository contains more than one contribution/funding path. The GitHub webhook handler has a direct merged-PR score-and-propose-payout path. The indexed scoring APIs and funding-epoch workflow are separate paths: score/compare requests enqueue jobs, while epoch finalization stores eligibility and score snapshots. The organization route `POST /api/org/payout/propose` separately requires a recent successful organization-scoring job, caps the allocation by configured bounty pools and the on-chain available treasury balance, checks recipient wallets, and submits proposals. Approvals, cancellation and execution then use the payout lifecycle routes. Do not assume that epoch finalization itself automatically creates or executes Flow payouts.
 
 ## 3. Main data flows
 
@@ -231,7 +231,7 @@ sequenceDiagram
     API-->>Org: Return state and transaction ID
 ```
 
-The contract maintains payout records, reserved amounts and execution/cancellation state. Execution requires the configured approval threshold and sufficient balance; transfers are made to recipient Flow token receiver capabilities. The contract's deployed address, signer configuration and live treasury state cannot be proven from source code alone.
+The contract maintains payout records, reserved amounts and execution/cancellation state. The checked-in contract initializes `requiredApprovals` to 1 and its initial authorized signer list to the contract deployer; the administrator can add signers and change the threshold. Execution requires the current approval threshold and sufficient balance; transfers are made to recipient Flow token receiver capabilities. The contract's deployed address, signer configuration and live treasury state cannot be proven from source code alone.
 
 ## 4. Data stores and ownership
 
