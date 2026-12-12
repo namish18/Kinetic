@@ -18,6 +18,7 @@ Kinetic evaluates five contribution metrics using its **MSTS engine**: impact, c
 ## Table of Contents
 
 - [Architecture Overview](#architecture-overview)
+- [Known Limitations](docs/KNOWN_LIMITATIONS.md)
 - [How to Run the Project](#how-to-run-the-project)
   - [Prerequisites](#prerequisites)
   - [Backend Setup](#backend-setup)
@@ -38,6 +39,8 @@ Kinetic evaluates five contribution metrics using its **MSTS engine**: impact, c
 ---
 
 ## Architecture Overview
+
+See [Known Limitations](docs/KNOWN_LIMITATIONS.md) for the current scoring, security, identity, IPFS, and funding gaps, including the distinction between implemented, heuristic, incomplete, and unverified capabilities.
 
 The [Kinetic threat model](docs/THREAT_MODEL.md) maps trust boundaries and risks from contribution intake through payout settlement.
 
