@@ -18,7 +18,7 @@ Or run the suites individually:
 
 ```sh
 # Node test-runner suites
-node --test test/*.test.js services/*.test.js
+node --test "test/**/*.test.js" "services/**/*.test.js"
 
 # Jest scoring-dimension suites
 npm run test:jest
