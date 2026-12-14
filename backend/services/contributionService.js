@@ -254,28 +254,42 @@ export async function ensureAlgorithmVersion() {
 /**
  * Derives normalized inputs for the algorithm from a GitHub PR object
  */
-export function extractPRMetrics(pr) {
+export function extractPRMetrics(pr = {}) {
+    // Treat malformed numeric metadata as absent. GitHub normally supplies
+    // non-negative numbers, but imported/test payloads may not.
+    const input = pr && typeof pr === 'object' ? pr : {};
+    const nonNegative = value =>
+        typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
     // 1. Complexity (log-scaled lines)
-    const linesChanged = (pr.additions || 0) + (pr.deletions || 0);
+    const additions = nonNegative(input.additions);
+    const deletions = nonNegative(input.deletions);
+    const linesChanged = additions + deletions;
     const complexity = Math.min(1.0, Math.log(linesChanged + 1) / Math.log(MAX_LINES + 1));
 
     // 2. Impact (proxied by changed files and commits)
-    const impactRaw = ((pr.changed_files || 0) * 2 + (pr.commits || 0)) / 50;
+    const changedFiles = nonNegative(input.changed_files);
+    const commits = nonNegative(input.commits);
+    const impactRaw = (changedFiles * 2 + commits) / 50;
     const impact = Math.min(1.0, impactRaw);
 
     // 3. Quality (proxy: based on deletions/refactor ratio)
     let quality = 0.8;
-    if (pr.deletions > pr.additions) quality += 0.1; // refactor bonus
-    if (pr.merged === true) quality += 0.1; // merge bonus
+    if (deletions > additions) quality += 0.1; // refactor bonus
+    if (input.merged === true) quality += 0.1; // merge bonus
     quality = Math.min(1.0, quality);
 
     // 4. Review (proxy based on review comments)
-    const reviewRaw = (pr.review_comments || 0) / 10;
+    const reviewRaw = nonNegative(input.review_comments) / 10;
     const review = Math.min(1.0, reviewRaw + 0.5);
 
     // 5. Priority (proxy based on repo popularity or labels)
-    const hasPriorityLabel = pr.labels && pr.labels.some(l =>
-        ['priority', 'high', 'critical', 'urgent'].some(k => l.name.toLowerCase().includes(k))
+    const labels = Array.isArray(input.labels) ? input.labels : [];
+    const hasPriorityLabel = labels.some(label =>
+        typeof label?.name === 'string' &&
+        ['priority', 'high', 'critical', 'urgent'].some(keyword =>
+            label.name.toLowerCase().includes(keyword)
+        )
     );
     const priority = hasPriorityLabel ? 1.0 : 0.4;
 
@@ -428,9 +442,19 @@ export function explainPRScore(result, metrics = {}) {
 /**
  * Synchronous helper for evaluating single PR payload and timestamp history
  */
-export function evaluateSinglePRScore(prData, contributorHistory = []) {
-    const prTimestamps = contributorHistory.map(pr => pr.createdAt || pr.submittedAt);
-    prTimestamps.push(prData.createdAt || prData.created_at || new Date());
+export function evaluateSinglePRScore(prData = {}, contributorHistory = []) {
+    const history = Array.isArray(contributorHistory) ? contributorHistory : [];
+    const prTimestamps = history
+        .filter(pr => pr && typeof pr === 'object')
+        .map(pr => pr.createdAt || pr.submittedAt)
+        .filter(value => value != null && Number.isFinite(new Date(value).getTime()));
+
+    const submittedAt = prData?.createdAt || prData?.created_at;
+    prTimestamps.push(
+        submittedAt != null && Number.isFinite(new Date(submittedAt).getTime())
+            ? submittedAt
+            : new Date()
+    );
 
     const metrics = extractPRMetrics(prData);
     return calculatePRScore(metrics, null, { timestamps: prTimestamps });
