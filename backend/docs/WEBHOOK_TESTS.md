@@ -150,44 +150,35 @@ node --test test/webhook.test.js
 npm test
 ```
 
-CI uses Node 20, installs backend dependencies, then runs `npm test`. On a fresh machine, run `npm install` without `--ignore-scripts` so MongoDB and native dependencies can install/build. These commands were not run under Node 20 here; only Node 26.13.0 was available.
+CI uses Node 20, installs backend dependencies, then runs `npm test`. On a fresh machine, run `npm install` without `--ignore-scripts` so MongoDB and native dependencies can install/build. The focused local validation in this turn used Node 20.20.2/npm 10.8.2; CI itself was not run.
 
-The new tests require no runner flags or package changes and are automatically included by CI's existing `npm test`. CI's Node 20 environment is unavailable in this session; local validation used Node 26.13.0/npm 11.20.0/MongoDB 7.0.24. CI compatibility is therefore not directly verified. Do not use `npm run test:webhook` to run this new Node suite.
+The new tests require no runner flags or package changes and are automatically included by CI's existing `npm test`. The focused suites passed locally under Node 20.20.2/npm 10.8.2/MongoDB 7.0.24. GitHub CI itself has not been run. Do not use `npm run test:webhook` to run this new Node suite.
 
 ## Validation record
 
-The pre-production integrity baseline was **70 tests: 58 passed, 12 failed**. Payload validation resolved ten malformed-payload failures; durable logical PR claims resolved the two replay failures. The current suite has **83 tests**. Three consecutive runs each passed **83/83**, with zero failures, skips, or cancellations. The stale-owner regression confirms a replacement request cannot write or submit after reputation side effects have started.
+Before the focused fixture corrections, the full backend run was **677 tests: 600 passed, 47 failed, 30 cancelled, 0 skipped**. After corrections it was **677 tests: 610 passed, 37 failed, 30 cancelled, 0 skipped**, across 78 suites, in **162192.308709 ms** (exit code 1). Test discovery and cancellation counts were unchanged; the corrections correspond to 10 more passes and 10 fewer failures. The logger integration and Proof-of-Build webhook groups failed with HTTP 400 in the pre-correction run and no longer appear in the reported failing groups.
 
-The original bounded backend baseline reported **586 tests: 512 passed, 45 failed, 29 cancelled**. The immediate pre-claim bounded run reported **664 tests: 586 passed, 49 failed, 29 cancelled**. The latest bounded run reported **647 tests: 593 passed, 46 failed, 8 cancelled, 0 skipped**. Discovery and cancellation totals differ, so these are not one-to-one aggregate comparisons. No test in the new webhook suite failed; the former two logical replay failures are absent. Common exact failure names include `API Response Contract & Compatibility Regression`, `Contribution Indexing Integration & Workflow`, `Contribution Scoring & Metrics Regression`, `MSTS structural complexity analysis`, `computeContributionScore evidence integration`, `computeOrgContributors uses real CIDs only`, `scheduler starts an immediate run and installs a recurring timer`, `scoring behaviour is unchanged`, `signed webhook logs correlate receipt, scoring, and the payout proposal`, and `webhook payouts are gated by Proof-of-Build`. The bounded run preceded the final scoping of typed Flow errors behind `{ classifyOutcome: true }`; the final 83-test webhook suite passed after that compatibility refinement, including a test confirming that callers without the option retain the prior error behavior.
+The logger fixture had the delivery ID but its merged PR payload omitted the now-required deletions and labels fields. The Proof-of-Build webhook fixtures omitted X-GitHub-Delivery. They also mounted the default durable claim service without a MongoDB fixture. This turn adds the missing valid data/header, injects logical claim behavior for the Proof-of-Build-specific tests, and mocks only delivery receipt persistence. It retains the actual production router, payload validator, signature verification, delivery middleware, and Proof-of-Build implementation. The Proof-of-Build tests now assert zero payout calls for all blocked/error cases.
 
-Failures recurring by name include API response compatibility, contribution indexing/scoring, complexity analysis, evidence integration, needsDetails, scheduler, scoring behaviour unchanged, signed webhook logging, contributor identity, native credentials, and the old webhook payouts gated by Proof-of-Build tests. That old webhook group fails before its intended assertions because fixtures omit X-GitHub-Delivery. The latest full run also timed out only persists scores for verified contributions, causing its parent scoring is gated by Proof-of-Build suite to fail; that test passed in isolation in 20 seconds and in the immediate pre-claim run. This is a full-suite contention/timeout result, not a scoring code change. File-level auth/environment/credential failures include unavailable native module setup. No unrelated production code changed.
+Failure comparison with the original baseline confirms the focused logger and Proof-of-Build failures were present before these fixture corrections. This finding does not establish that every remaining backend failure is pre-existing. The standalone webhook suite passed **83/83**. Logger and Proof-of-Build together passed **107/107**, including successful head-commit and merge-commit cases and all blocked CI cases.
 
-Syntax checks pass for all changed JavaScript. npm run lint --if-present exits successfully, but no backend lint script is configured. git diff --check and git diff --cached --check pass. Node 20 is unavailable locally (node is v26.13.0; neither node20 nor nvm is installed), so CI-runtime compatibility is unverified. Dependencies were installed with scripts disabled; the full suite consequently cannot load node_datachannel.node.
+Validation used Node **v20.20.2** and npm **10.8.2** from the backend directory. Syntax checks pass for both modified JavaScript test files. npm run lint --if-present exits successfully, but no backend lint script is configured. git diff --check and git diff --cached --check pass. No signature, payload, Proof-of-Build, or idempotency assertion was skipped, disabled, weakened, or inverted.
 
-Final validation commands (from backend; each webhook command was run three times):
+Commands run from backend:
 
 ```sh
-MONGOMS_SYSTEM_BINARY="$PWD/node_modules/.cache/mongodb-memory-server/mongod-arm64-darwin-7.0.24" node --test test/webhook.test.js
-MONGOMS_SYSTEM_BINARY="$PWD/node_modules/.cache/mongodb-memory-server/mongod-arm64-darwin-7.0.24" node --test --test-timeout=240000 --test-force-exit test/*.test.js
-MONGOMS_SYSTEM_BINARY="$PWD/node_modules/.cache/mongodb-memory-server/mongod-arm64-darwin-7.0.24" node --test --test-timeout=240000 --test-name-pattern='only persists scores for verified contributions' test/proofOfBuild.test.js
-for f in middleware/validateGitHubPullRequest.js routes/webhook.js services/flowService.js services/webhookPRClaims.js models/WebhookPRClaim.js test/webhook.test.js test/helpers/webhookHarness.js test/logger.test.js test/fixtures/webhook.js; do node --check "$f" || exit; done
-npm run lint --if-present
 node --version
+npm --version
+node --test test/logger.test.js test/proofOfBuild.test.js
+MONGOMS_SYSTEM_BINARY="$PWD/node_modules/.cache/mongodb-memory-server/mongod-arm64-darwin-7.0.24" node --test test/webhook.test.js
+node --check test/logger.test.js
+node --check test/proofOfBuild.test.js
+npm run lint --if-present
 git diff --check
 git diff --cached --check
 ```
 
-To validate on macOS under the project's Node 20 CI runtime, run these commands from the repository root. They do not alter the project's required runtime or CI configuration:
-
-```sh
-nvm install 20
-nvm use 20
-node --version
-cd backend
-npm install
-node --test test/webhook.test.js
-npm test
-```
+The complete backend suite remains failing with 37 failures and 30 cancellations; the remaining failures have not all been proven pre-existing. The targeted webhook, logger, and Proof-of-Build suites pass under Node 20. Actual blockchain submission or settlement was not tested; external Flow behavior remains simulated. GitHub CI has not yet been verified.
 
 ## Acceptance mapping
 
@@ -206,7 +197,7 @@ npm test
 | Run in standard command | File matches existing `test/*.test.js`; no script edit | Integrated |
 | Keep scoring/payout/unrelated behavior unchanged | Staged and unstaged diff review | Scoring and payout formulas, smart contracts and unrelated functionality unchanged; production edits are limited to webhook validation/claim handling, claim persistence, and typed Flow submission outcomes |
 
-The approved webhook payload-validation and logical PR replay fixes are implemented and the 83-test webhook suite passes. This report does not claim Issue #135 fully resolved before Node 20 CI and maintainer review. The full backend suite still has failures and cancellations, including a full-run timing failure that passed in isolation. External Flow outcomes remain unverified after an ambiguous submission; such claims are fenced as indeterminate and are not automatically retried. This work does not implement blockchain reconciliation.
+The approved webhook payload-validation and logical PR replay fixes are implemented and the 83-test webhook suite passes. This report does not claim Issue #135 fully resolved: the complete backend suite remains failing, and GitHub CI has not yet been verified. External Flow outcomes remain unverified after an ambiguous submission; such claims are fenced as indeterminate and are not automatically retried. This work does not implement blockchain reconciliation.
 
 ## Private maintainer security note
 
@@ -229,6 +220,6 @@ Suggested description:
 >
 > Related to #135. Adds deterministic HTTP integration tests for raw-body HMAC verification, payload validation, delivery receipts and durable logical PR-level idempotency. The route uses a dedicated MongoDB claim with a unique organization/repository/PR key and fenced state transitions. Retryable pre-effect failures can be reclaimed; potentially submitted Flow payouts become indeterminate and are not automatically resubmitted. GitHub and Flow are simulated at external boundaries; no live blockchain transaction or settlement is verified.
 >
-> Validation: webhook suite 83/83 passing in three consecutive runs. Bounded backend suite: 647 tests, 593 passed, 46 failed, 8 cancelled; an existing scoring persistence test timed out in the full run but passed in isolation. Node 20 CI verification remains outstanding. See `backend/docs/WEBHOOK_TESTS.md` for exact commands, baseline comparison and operational limits.
+> Validation under Node 20.20.2/npm 10.8.2: standalone webhook suite 83/83; logger and Proof-of-Build suites 107/107. Full backend after fixture corrections: 677 tests, 610 passed, 37 failed, 30 cancelled, 0 skipped, exit code 1. The full suite remains failing, GitHub CI has not been run, and blockchain settlement was not tested. See `backend/docs/WEBHOOK_TESTS.md` for baseline comparison and limitations.
 
-The webhook changes are ready for maintainer review and a draft PR, with the full-suite failures and Node 20 verification limitation clearly disclosed. After Node 20 CI and the backend's unrelated failures are reviewed, maintainers can decide whether to mark Issue #135 complete. No PR has been created.
+The webhook changes are ready for maintainer review and a draft PR, with the remaining full-suite failures, lack of GitHub CI verification, and untested blockchain settlement disclosed. No PR has been created.

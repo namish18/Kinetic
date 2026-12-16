@@ -19,10 +19,12 @@ import {
     extractPRMetrics
 } from '../services/contributionService.js';
 import { toPRShape } from '../services/contributionIndex.js';
+import { createWebhookRouter } from '../routes/webhook.js';
 import User from '../models/User.js';
 import ContributionEvent from '../models/ContributionEvent.js';
 import ContributionScore from '../models/ContributionScore.js';
 import ContributionSyncState from '../models/ContributionSyncState.js';
+import WebhookDelivery from '../models/WebhookDelivery.js';
 
 const realFetch = globalThis.fetch;
 const realPat = process.env.GITHUB_PAT;
@@ -682,8 +684,11 @@ describe('webhook payouts are gated by Proof-of-Build', () => {
     let server;
     let baseUrl;
     let realWebhookSecret;
+    let logicalClaim;
+    let payoutInvocations;
 
     const orgUser = {
+        _id: 'proof-of-build-test-org',
         role: 'organization',
         repositories: [{ name: REPO, targetBranches: ['main'], weights: { impact: 0.2, complexity: 0.2, quality: 0.2, review: 0.2, priority: 0.2 } }],
     };
@@ -691,7 +696,26 @@ describe('webhook payouts are gated by Proof-of-Build', () => {
     before(async () => {
         realWebhookSecret = process.env.GITHUB_WEBHOOK_SECRET;
         process.env.GITHUB_WEBHOOK_SECRET = SECRET;
-        const router = (await import('../routes/webhook.js')).default;
+        const router = createWebhookRouter({
+            logicalClaims: {
+                acquire: async () => {
+                    if (logicalClaim) return { kind: 'duplicate', status: logicalClaim.status };
+                    logicalClaim = { _id: 'proof-test-claim', ownerToken: 'proof-test-owner', status: 'processing', stage: 'pre_submission' };
+                    return { kind: 'acquired', claim: logicalClaim };
+                },
+                assertOwner: async () => {},
+                markEffectsStarted: async claim => ({ ...claim, stage: 'effects_started' }),
+                markSubmitting: async claim => ({ ...claim, stage: 'submitting' }),
+                markRetryable: async claim => ({ ...claim, status: 'retryable' }),
+                markProcessed: async claim => ({ ...claim, status: 'processed', stage: 'complete' }),
+                markIndeterminate: async claim => ({ ...claim, status: 'indeterminate' }),
+                startHeartbeat: () => () => {},
+            },
+            submitPayout: async (...args) => {
+                payoutInvocations.push(args);
+                return { success: true, transactionId: 'proof-test-transaction' };
+            },
+        });
         const app = express();
         app.use(express.json({ verify: (req, _res, buffer) => { req.rawBody = buffer; } }));
         app.use('/webhook', router);
@@ -708,6 +732,10 @@ describe('webhook payouts are gated by Proof-of-Build', () => {
 
     beforeEach(() => {
         process.env.GITHUB_PAT = TOKEN;
+        logicalClaim = null;
+        payoutInvocations = [];
+        mock.method(WebhookDelivery, 'create', async () => ({}));
+        mock.method(WebhookDelivery, 'updateOne', async () => ({}));
     });
 
     function mergedPayload() {
@@ -735,7 +763,12 @@ describe('webhook payouts are gated by Proof-of-Build', () => {
         globalThis.fetch = async (url, init) => (String(url).startsWith(baseUrl) ? realFetch(url, init) : github(url, init));
         const response = await fetch(`${baseUrl}/webhook/github`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-github-event': 'pull_request', 'x-hub-signature-256': signature },
+            headers: {
+                'content-type': 'application/json',
+                'x-github-event': 'pull_request',
+                'x-github-delivery': crypto.randomUUID(),
+                'x-hub-signature-256': signature,
+            },
             body: raw,
         });
         return { status: response.status, body: await response.json() };
@@ -775,6 +808,7 @@ describe('webhook payouts are gated by Proof-of-Build', () => {
             assert.equal(body.payout, 0);
             assert.equal(body.flowStatus, 'skipped');
             assert.notEqual(body.proofOfBuild.status, 'verified');
+            assert.equal(payoutInvocations.length, 0, 'failed Proof-of-Build must prevent payout submission');
         });
     }
 
@@ -784,6 +818,7 @@ describe('webhook payouts are gated by Proof-of-Build', () => {
         assert.equal(status, 200);
         assert.equal(body.score, 0);
         assert.equal(body.proofOfBuild.status, 'error');
+        assert.equal(payoutInvocations.length, 0, 'Proof-of-Build errors must prevent payout submission');
     });
 
     it('neither scores nor pays without a GitHub token', async () => {
@@ -792,6 +827,7 @@ describe('webhook payouts are gated by Proof-of-Build', () => {
         const { body } = await deliver(mergedPayload(), WALLET);
         assert.equal(body.score, 0);
         assert.match(body.proofOfBuild.reason, /GITHUB_PAT/);
+        assert.equal(payoutInvocations.length, 0, 'missing GitHub token must prevent payout submission');
     });
 
     it('does not ask GitHub about a repository nobody tracks', async () => {
@@ -802,7 +838,12 @@ describe('webhook payouts are gated by Proof-of-Build', () => {
         const signature = `sha256=${crypto.createHmac('sha256', SECRET).update(raw).digest('hex')}`;
         const response = await realFetch(`${baseUrl}/webhook/github`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-github-event': 'pull_request', 'x-hub-signature-256': signature },
+            headers: {
+                'content-type': 'application/json',
+                'x-github-event': 'pull_request',
+                'x-github-delivery': crypto.randomUUID(),
+                'x-hub-signature-256': signature,
+            },
             body: raw,
         });
         assert.equal(response.status, 200);

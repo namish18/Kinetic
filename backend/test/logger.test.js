@@ -125,7 +125,7 @@ test('signed webhook logs correlate receipt, scoring, and the payout proposal', 
         repository: { full_name: repo },
         pull_request: {
             number: 7, merged: true, base: { ref: 'main' }, user: { login: 'PRIVATE_USER_SENTINEL' },
-            additions: 300, changed_files: 9, commits: 5, review_comments: 4,
+            additions: 300, deletions: 40, changed_files: 9, commits: 5, review_comments: 4, labels: [],
         },
     });
     const deliveryId = randomUUID();
