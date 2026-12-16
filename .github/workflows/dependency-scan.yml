@@ -1,0 +1,79 @@
+name: Dependency Scan
+
+# Automated dependency + vulnerability checks for backend and frontend.
+# Runs weekly so new advisories surface even without code changes, and on
+# PRs that touch dependency manifests so vulnerable deps don't get merged in.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/package.json"
+      - "backend/package-lock.json"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - ".github/workflows/dependency-scan.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Audit (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [backend, frontend]
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # There are no committed lockfiles yet, so resolve the tree the same
+      # way CI does (npm ci when a lockfile exists, npm install otherwise).
+      # --package-lock-only avoids installing packages just to audit them.
+      - name: Resolve dependency tree
+        run: |
+          if [ -f package-lock.json ]; then
+            echo "Lockfile found, auditing the locked tree."
+          else
+            npm install --package-lock-only --ignore-scripts
+          fi
+
+      # Full report for maintainers, kept as a downloadable artifact.
+      - name: Generate audit report
+        if: always()
+        run: npm audit --json > audit-report.json || true
+
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-${{ matrix.package }}
+          path: ${{ matrix.package }}/audit-report.json
+          retention-days: 30
+
+      # Human-readable summary in the job log, then fail on high/critical
+      # so the check goes red until the dependency is updated or waived.
+      - name: Audit summary
+        if: always()
+        run: npm audit || true
+
+      - name: Fail on high or critical vulnerabilities
+        run: npm audit --audit-level=high
