@@ -10,6 +10,15 @@ const FLOW_ADDRESS = process.env.FLOW_ADDRESS;
 const PRIVATE_KEY = process.env.FLOW_PRIVATE_KEY;
 const CONTRACT_ADDRESS = process.env.FLOW_CONTRACT_ADDRESS || FLOW_ADDRESS;
 
+export class PayoutSubmissionError extends Error {
+    constructor(message, outcome, options = {}) {
+        super(message, options);
+        this.name = 'PayoutSubmissionError';
+        this.outcome = outcome;
+        this.code = outcome === 'pre_submission' ? 'FLOW_PRE_SUBMISSION_FAILURE' : 'FLOW_OUTCOME_INDETERMINATE';
+    }
+}
+
 function requireFlowReadConfig() {
     if (!FLOW_ADDRESS || !CONTRACT_ADDRESS) {
         throw new Error("Missing FLOW_ADDRESS or FLOW_CONTRACT_ADDRESS configuration");
@@ -62,13 +71,19 @@ async function mutateAndSeal(cadence, args) {
 }
 
 /** Submit a single-recipient payout proposal and return its on-chain payout ID. */
-export async function proposePayout(contributorAddress, amountFlow) {
-    requireFlowCredentials();
-    if (!/^0x[0-9a-fA-F]{16}$/.test(String(contributorAddress))) {
-        throw new TypeError("A valid Flow address is required");
+export async function proposePayout(contributorAddress, amountFlow, { classifyOutcome = false } = {}) {
+    let amount;
+    try {
+        requireFlowCredentials();
+        if (!/^0x[0-9a-fA-F]{16}$/.test(String(contributorAddress))) {
+            throw new TypeError("A valid Flow address is required");
+        }
+        amount = Number(amountFlow);
+        if (!Number.isFinite(amount) || amount <= 0) throw new TypeError("Payout amount must be positive");
+    } catch (error) {
+        if (!classifyOutcome) throw error;
+        throw new PayoutSubmissionError('Payout was rejected before Flow submission.', 'pre_submission', { cause: error });
     }
-    const amount = Number(amountFlow);
-    if (!Number.isFinite(amount) || amount <= 0) throw new TypeError("Payout amount must be positive");
     const cadence = `
         import KineticPayout from ${CONTRACT_ADDRESS}
         transaction(contributorArg: Address, amountArg: UFix64) {
@@ -82,12 +97,26 @@ export async function proposePayout(contributorAddress, amountFlow) {
             }
         }
     `;
-    const { transactionId, details } = await mutateAndSeal(cadence, (arg, t) => [
-        arg(contributorAddress, t.Address), arg(amount.toFixed(8), t.UFix64),
-    ]);
-    const payoutId = payoutIdFrom(details);
-    if (!payoutId) throw new Error("Sealed proposal did not emit a PayoutProposed ID");
-    return { success: true, payoutId, transactionId, details };
+    try {
+        const { transactionId, details } = await mutateAndSeal(cadence, (arg, t) => [
+            arg(contributorAddress, t.Address), arg(amount.toFixed(8), t.UFix64),
+        ]);
+        const payoutId = payoutIdFrom(details);
+        if (!payoutId) {
+            const error = new Error('Sealed proposal did not emit a PayoutProposed ID');
+            if (classifyOutcome) {
+                throw new PayoutSubmissionError('Sealed Flow response did not confirm a payout proposal.', 'indeterminate', { cause: error });
+            }
+            throw error;
+        }
+        return { success: true, payoutId, transactionId, details };
+    } catch (error) {
+        if (error instanceof PayoutSubmissionError) throw error;
+        if (!classifyOutcome) throw error;
+        // Once fcl.mutate is invoked, a rejected promise can mean the node accepted
+        // the transaction but the response was lost. Treat every such error as unknown.
+        throw new PayoutSubmissionError('Flow submission outcome is unknown.', 'indeterminate', { cause: error });
+    }
 }
 
 export async function getPayout(payoutId) {
