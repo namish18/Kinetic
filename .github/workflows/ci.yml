@@ -1,0 +1,27 @@
+﻿name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  flow-tests:
+    name: Flow Contract Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/flow
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Flow CLI
+        run: |
+          sh -ci "$(curl -fsSL https://raw.githubusercontent.com/onflow/flow-cli/master/install.sh)" -- v2.2.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Flow CLI
+        run: flow version
+
+      - name: Run Cadence contract tests
+        run: flow test
