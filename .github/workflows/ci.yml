@@ -81,3 +81,26 @@ jobs:
 
       - name: Run tests
         run: npm test --if-present
+
+  flow:
+    name: Flow Contracts (Test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/flow
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Flow CLI
+        env:
+          FLOW_CLI_VERSION: v2.19.0
+        run: |
+          curl -fsSL -o /tmp/flow-cli.tar.gz "https://github.com/onflow/flow-cli/releases/download/${FLOW_CLI_VERSION}/flow-cli-${FLOW_CLI_VERSION}-linux-amd64.tar.gz"
+          tar -xzf /tmp/flow-cli.tar.gz -C /tmp flow-cli
+          sudo install -m 0755 /tmp/flow-cli /usr/local/bin/flow
+          flow version
+
+      - name: Run Cadence contract tests
+        run: flow test cadence/tests/KineticPayout_test.cdc
