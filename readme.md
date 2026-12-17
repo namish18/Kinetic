@@ -346,3 +346,15 @@ Additional routes are available under `/api/contribution`, `/api/kinetic`, `/api
 ## License
 
 This project is licensed under the ISC License. See the repository for details.
+
+---
+
+## Continuous Integration (CI)
+
+GitHub Actions runs automatically on every `push` and `pull_request` to catch regressions before merge:
+
+- **Backend**: Installs dependencies via lockfile and runs linting, build, and tests.
+- **Frontend**: Installs dependencies via lockfile and runs linting, build, and tests.
+- **Flow Contract Tests**: Installs a pinned Flow CLI and runs `flow test` against the Cadence contracts under `backend/flow` (no production credentials or private keys required).
+
+Any failing check causes the workflow to fail and is reported directly on the pull request.
