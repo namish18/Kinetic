@@ -36,5 +36,4 @@ yarn-error.log*
 next-env.d.ts
 
 
-backend/package-lock.json
 frontend/package-lock.json

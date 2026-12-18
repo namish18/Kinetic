@@ -1,4 +1,4 @@
-import { mock, after, describe, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import request from 'supertest';
@@ -23,19 +23,7 @@ process.env.JWT_SECRET = randomSecret();
 process.env.DID_SEED_SECRET = randomSecret();
 process.env.GITHUB_WEBHOOK_SECRET = secret;
 
-// Avoid starting a real Helia node during webhook route tests.
-mock.module('helia', {
-  namedExports: {
-    createHelia: async () => ({})
-  }
-});
-
-mock.module('@helia/json', {
-  namedExports: {
-    json: () => ({})
-  }
-});
-
+// Importing the application does not start Helia; no module mock is needed.
 const app = (await import('../server.js')).default;
 const { claimWebhookDelivery } = await import('../middleware/claimWebhookDelivery.js');
 const { default: WebhookDelivery } = await import('../models/WebhookDelivery.js');
@@ -43,6 +31,8 @@ const { default: WebhookDelivery } = await import('../models/WebhookDelivery.js'
 // server.js starts the database connection during import. Wait for the
 // in-memory MongoDB connection before running requests.
 await mongoose.connection.asPromise();
+// Await the unique delivery index before testing concurrent claims.
+await WebhookDelivery.init();
 
 after(async () => {
   await mongoose.disconnect();
