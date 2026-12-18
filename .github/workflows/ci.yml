@@ -1,3 +1,18 @@
+ ci/extend-quality-gate
+﻿name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  flow-tests:
+    name: Flow Contract Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/flow
+
 name: CI
 
 on:
@@ -54,10 +69,22 @@ jobs:
       run:
         working-directory: frontend
 
+ main
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+ ci/extend-quality-gate
+      - name: Install Flow CLI
+        run: |
+          sh -ci "$(curl -fsSL https://raw.githubusercontent.com/onflow/flow-cli/master/install.sh)" -- v2.2.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Flow CLI
+        run: flow version
+
+      - name: Run Cadence contract tests
+        run: flow test
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -81,3 +108,4 @@ jobs:
 
       - name: Run tests
         run: npm test --if-present
+ main
