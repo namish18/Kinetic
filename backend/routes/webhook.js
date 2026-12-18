@@ -2,16 +2,37 @@ import express from 'express';
 import { logger } from '../services/logger.js';
 import User from '../models/User.js';
 import { extractPRMetrics, calculatePRScore, getContributorReputation } from '../services/contributionService.js';
-import { proposePayout } from '../services/flowService.js';
+import { PayoutSubmissionError, proposePayout } from '../services/flowService.js';
 import { verifyWebhookSignature } from '../middleware/verifyWebhookSignature.js';
 import { claimWebhookDelivery } from '../middleware/claimWebhookDelivery.js';
+import { validateGitHubPullRequest } from '../middleware/validateGitHubPullRequest.js';
 import { checkProofOfBuild, commitsForEvent } from '../services/proofOfBuild.js';
+import {
+  acquireWebhookPRClaim,
+  assertWebhookPRClaimOwner,
+  markWebhookPRClaimEffectsStarted,
+  markWebhookPRClaimIndeterminate,
+  markWebhookPRClaimProcessed,
+  markWebhookPRClaimRetryable,
+  markWebhookPRClaimSubmitting,
+  startWebhookPRClaimHeartbeat
+} from '../services/webhookPRClaims.js';
 
 export function createWebhookRouter({
   users = User,
   verifyProof = checkProofOfBuild,
   getReputation = getContributorReputation,
   submitPayout = proposePayout,
+  logicalClaims = {
+    acquire: acquireWebhookPRClaim,
+    assertOwner: assertWebhookPRClaimOwner,
+    markEffectsStarted: markWebhookPRClaimEffectsStarted,
+    markIndeterminate: markWebhookPRClaimIndeterminate,
+    markProcessed: markWebhookPRClaimProcessed,
+    markRetryable: markWebhookPRClaimRetryable,
+    markSubmitting: markWebhookPRClaimSubmitting,
+    startHeartbeat: startWebhookPRClaimHeartbeat
+  },
 } = {}) {
   const router = express.Router();
 
@@ -20,7 +41,10 @@ export function createWebhookRouter({
    * Listens for GitHub webhook events and verifies HMAC-SHA256 signature.
    * The moment a new PR gets merged to the target branch, the payout will be calculated.
    */
-  router.post('/github', verifyWebhookSignature, claimWebhookDelivery, async (req, res) => {
+  router.post('/github', verifyWebhookSignature, validateGitHubPullRequest, claimWebhookDelivery, async (req, res) => {
+    let logicalClaim;
+    let stopClaimHeartbeat;
+    let payoutBoundaryStarted = false;
     try {
       const event = req.headers['x-github-event'];
 
@@ -60,7 +84,27 @@ export function createWebhookRouter({
           return res.status(200).send('Merged to untracked branch');
         }
 
+        const acquisition = await logicalClaims.acquire({
+          organizationId: String(orgUser._id),
+          repositoryFullName: repoFullName,
+          pullRequestNumber: prNumber
+        });
+        if (acquisition.kind === 'duplicate') {
+          logger.info('webhook.pull_request.duplicate');
+          return res.status(200).json({
+            success: true,
+            duplicate: true,
+            ...(acquisition.status === 'indeterminate' && { flowStatus: 'indeterminate' }),
+            message: acquisition.status === 'indeterminate'
+              ? 'A prior payout outcome is indeterminate; automatic retry is disabled.'
+              : 'This logical pull request is already being processed or has been processed.'
+          });
+        }
+        logicalClaim = acquisition.claim;
+        stopClaimHeartbeat = logicalClaims.startHeartbeat(() => logicalClaim);
+
         // A contribution is scored and paid only if CI passed on its own commit.
+        await logicalClaims.assertOwner(logicalClaim);
         const proofOfBuild = await verifyProof({
           repo: repoFullName,
           commits: commitsForEvent({
@@ -72,6 +116,7 @@ export function createWebhookRouter({
 
         if (proofOfBuild.status !== 'verified') {
           logger.warn('webhook.scoring.proof_unverified', { prNumber });
+          logicalClaim = await logicalClaims.markRetryable(logicalClaim, 'PROOF_NOT_VERIFIED');
           return res.status(200).json({
             success: true,
             message: 'Not scored: no Proof-of-Build for this contribution',
@@ -85,6 +130,7 @@ export function createWebhookRouter({
         }
 
         logger.info('webhook.scoring.started', { prNumber });
+        await logicalClaims.assertOwner(logicalClaim);
 
         // Calculate payout based on true PR dimensions
         const prMetrics = extractPRMetrics(payload.pull_request);
@@ -104,6 +150,7 @@ export function createWebhookRouter({
           contributorReputation = repResult.reputation;
 
           if (contributorUser) {
+            logicalClaim = await logicalClaims.markEffectsStarted(logicalClaim);
             contributorUser.reputation = contributorReputation;
             contributorUser.reputationEvidence = repResult.evidence;
             await contributorUser.save().catch(() => logger.warn('webhook.scoring.reputation_write_failed', { prNumber }));
@@ -130,12 +177,44 @@ export function createWebhookRouter({
 
         if (estPayoutFlow > 0 && contributorUser?.wallet) {
           logger.info('webhook.payout.proposing', { prNumber });
-          const txResult = await submitPayout(contributorUser.wallet, estPayoutFlow);
+          logicalClaim = await logicalClaims.markSubmitting(logicalClaim);
+          payoutBoundaryStarted = true;
+          let txResult;
+          try {
+            txResult = await submitPayout(contributorUser.wallet, estPayoutFlow, { classifyOutcome: true });
+          } catch (error) {
+            if (error instanceof PayoutSubmissionError && error.outcome === 'pre_submission') {
+              logicalClaim = await logicalClaims.markRetryable(logicalClaim, error.code);
+              return res.status(500).json({ error: 'Webhook processing failed' });
+            }
+
+            try {
+              logicalClaim = await logicalClaims.markIndeterminate(logicalClaim,
+                error instanceof PayoutSubmissionError ? error.code : 'PAYOUT_OUTCOME_UNKNOWN');
+            } catch {
+              // The persisted `submitting` lease blocks retries and is promoted to
+              // indeterminate on lease expiry if this write cannot be recorded now.
+              logger.error('webhook.payout.indeterminate_state_write_failed', { prNumber });
+            }
+            logger.error('webhook.payout.outcome_indeterminate', { prNumber });
+            return res.status(200).json({
+              success: false,
+              message: 'Payout submission outcome is indeterminate; automatic retry is disabled.',
+              score: finalScore,
+              payout: estPayoutFlow,
+              contributor: contributorUsername,
+              flowStatus: 'indeterminate',
+              transactionId: null,
+              proofOfBuild
+            });
+          }
 
           if (txResult.success) {
             flowTxStatus = "success";
             flowTxId = txResult.transactionId;
             logger.info('webhook.payout.proposed', { prNumber, transactionId: flowTxId });
+          } else if (logicalClaim.stage === 'effects_started') {
+            logicalClaim = await logicalClaims.markIndeterminate(logicalClaim, 'PROCESSING_OUTCOME_UNKNOWN');
           } else {
             flowTxStatus = "failed";
             logger.error('webhook.payout.failed', { prNumber });
@@ -143,6 +222,8 @@ export function createWebhookRouter({
         } else {
           logger.info('webhook.payout.skipped', { prNumber });
         }
+
+        logicalClaim = await logicalClaims.markProcessed(logicalClaim);
 
         return res.status(200).json({
           success: true,
@@ -159,7 +240,20 @@ export function createWebhookRouter({
       res.status(200).send('Event unhandled but acknowledged');
     } catch {
       logger.error('webhook.processing.failed');
+      if (logicalClaim?.status === 'processing') {
+        try {
+          if (payoutBoundaryStarted) {
+            logicalClaim = await logicalClaims.markIndeterminate(logicalClaim);
+          } else {
+            logicalClaim = await logicalClaims.markRetryable(logicalClaim, 'PRE_SUBMISSION_PROCESSING_FAILURE');
+          }
+        } catch {
+          logger.error('webhook.claim.failure_state_write_failed');
+        }
+      }
       res.status(500).json({ error: 'Webhook processing failed' });
+    } finally {
+      stopClaimHeartbeat?.();
     }
   });
   return router;

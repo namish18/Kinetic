@@ -101,22 +101,31 @@ test('signed webhook logs correlate receipt, scoring, and the payout proposal', 
     t.mock.method(WebhookDelivery, 'create', async () => ({}));
     t.mock.method(WebhookDelivery, 'updateOne', async () => ({}));
     const repo = 'private-org/private-repo';
-    const organization = { repositories: [{ name: repo, targetBranches: ['main'] }] };
+    const organization = { _id: 'logger-org', repositories: [{ name: repo, targetBranches: ['main'] }] };
     const wallet = '0x0123456789abcdef';
     const transactionId = 'b'.repeat(64);
+    const logicalClaims = {
+        acquire: async () => ({ kind: 'acquired', claim: { _id: 'logger-claim', ownerToken: 'logger-owner', status: 'processing', stage: 'pre_submission' } }),
+        assertOwner: async () => {},
+        markEffectsStarted: async claim => ({ ...claim, stage: 'effects_started' }),
+        markSubmitting: async claim => ({ ...claim, stage: 'submitting' }),
+        markProcessed: async claim => ({ ...claim, status: 'processed', stage: 'complete' }),
+        startHeartbeat: () => () => {},
+    };
     const app = express().use('/api', requestLogger);
     app.use(express.json({ verify: (req, _res, buffer) => { req.rawBody = buffer; } }));
     app.use('/api/webhook', createWebhookRouter({
         users: { findOne: async filter => filter.role ? organization : { wallet, reputation: 100 } },
         verifyProof: async () => ({ status: 'verified' }),
         submitPayout: async () => ({ success: true, transactionId }),
+        logicalClaims,
     }));
     const payload = JSON.stringify({
         action: 'closed',
         repository: { full_name: repo },
         pull_request: {
             number: 7, merged: true, base: { ref: 'main' }, user: { login: 'PRIVATE_USER_SENTINEL' },
-            additions: 300, changed_files: 9, commits: 5, review_comments: 4,
+            additions: 300, deletions: 40, changed_files: 9, commits: 5, review_comments: 4, labels: [],
         },
     });
     const deliveryId = randomUUID();
