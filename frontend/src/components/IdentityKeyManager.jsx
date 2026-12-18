@@ -7,8 +7,8 @@ export default function IdentityKeyManager({username='demo-contributor',token=''
  return <section style={{background:'rgba(255,255,255,.03)',border:'1px solid rgba(0,242,254,.2)',borderRadius:12,padding:20,marginBottom:24}}>
   <h3 style={{marginTop:0,color:'#00f2fe'}}>Secure identity key management · DID-02</h3>
   <p style={{color:'#9ca3af',fontSize:13}}>Your passphrase encrypts your private key in this browser. It is never sent to Kinetic. Store an encrypted backup safely; if both your passphrase and backup are lost, the key cannot be recovered.</p>
-  <label style={{display:'block',fontSize:13,marginBottom:6}}>Vault / backup passphrase (12+ characters)</label>
-  <input type='password' autoComplete='new-password' value={passphrase} onChange={e=>setPassphrase(e.target.value)} style={{width:'100%',boxSizing:'border-box',padding:10,borderRadius:6,marginBottom:12}}/>
+  <label htmlFor='vault-passphrase' style={{display:'block',fontSize:13,marginBottom:6}}>Vault / backup passphrase (12+ characters)</label>
+  <input id='vault-passphrase' type='password' autoComplete='new-password' value={passphrase} onChange={e=>setPassphrase(e.target.value)} style={{width:'100%',boxSizing:'border-box',padding:10,borderRadius:6,marginBottom:12}}/>
   <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
    <button style={button} disabled={busy||passphrase.length<12} onClick={()=>run(async()=>{setIdentity(await unlockContributorKey(username,passphrase));setStatus('Key vault unlocked.');})}>Unlock / create vault</button>
    <button style={button} disabled={busy||!identity} onClick={()=>run(async()=>{await exportEncryptedKeyBackup(username,passphrase);setStatus('Encrypted backup exported.');})}>Export encrypted backup</button>
