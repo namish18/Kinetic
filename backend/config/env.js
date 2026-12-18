@@ -122,6 +122,13 @@ const RULES = {
     SESSION_MAX_AGE_MS: { check: wholeNumberInRange(60000, 1000 * 60 * 60 * 24 * 30, 'session lifetime') },
     TRUST_PROXY_HOPS: { check: wholeNumberInRange(0, 16, 'reverse proxies in front of the app') },
     SHUTDOWN_TIMEOUT_MS: { check: wholeNumberInRange(1000, 120000, 'graceful shutdown budget') },
+    // Rate limits (SEC-08): a zero or non-numeric limit must fail boot rather
+    // than silently disable limiting or lock every client out.
+    RATE_LIMIT_WINDOW_MS: { check: wholeNumberInRange(1000, 1000 * 60 * 60, 'rate limit window') },
+    RATE_LIMIT_API_MAX: { check: wholeNumberInRange(1, 100000, 'general API requests per window') },
+    RATE_LIMIT_AUTH_MAX: { check: wholeNumberInRange(1, 100000, 'auth requests per window') },
+    RATE_LIMIT_SCORING_MAX: { check: wholeNumberInRange(1, 100000, 'scoring requests per window') },
+    RATE_LIMIT_WEBHOOK_MAX: { check: wholeNumberInRange(1, 100000, 'webhook deliveries per window') },
 };
 
 function checkValue(value, { required, check }) {

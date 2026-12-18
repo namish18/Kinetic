@@ -72,6 +72,11 @@ Every entry must include the scheme and contain only an origin (no credentials, 
 | `SESSION_MAX_AGE_MS` | 60000–2592000000 | 86400000 (1 day) | Above 7 days boot warns |
 | `TRUST_PROXY_HOPS` | 0–16 | 1 | Reverse proxies in front of the app. `0` when the app terminates TLS itself |
 | `SHUTDOWN_TIMEOUT_MS` | 1000–120000 | 10000 | Hard deadline for graceful shutdown |
+| `RATE_LIMIT_WINDOW_MS` | 1000–3600000 | 60000 | Rate-limit window (section 5.5) |
+| `RATE_LIMIT_API_MAX` | 1–100000 | 300 | General `/api` requests per window |
+| `RATE_LIMIT_AUTH_MAX` | 1–100000 | 30 | `/api/auth` requests per window |
+| `RATE_LIMIT_SCORING_MAX` | 1–100000 | 30 | Public scoring/compare and other GitHub-triggering requests per window |
+| `RATE_LIMIT_WEBHOOK_MAX` | 1–100000 | 600 | Webhook deliveries per window |
 | `FLOW_ADDRESS` | `0x` + 16 hex | — | |
 | `FLOW_CONTRACT_ADDRESS` | `0x` + 16 hex | `FLOW_ADDRESS` | |
 | `FLOW_PRIVATE_KEY` | 64 hex (optional `0x`) | — | Without it on-chain payouts fail. Boot warns |
@@ -115,6 +120,14 @@ It refuses rather than redirects, because a redirect would re-send the request b
 `/health` and `/health/ready` are exempt so a load balancer can probe a container before a certificate is in place. Nothing that reads data or touches money is exempt.
 
 `TRUST_PROXY_HOPS` must match the real topology. Set it too high and a client can spoof `X-Forwarded-Proto: https` to bypass enforcement; set it to `0` when the app terminates TLS itself.
+
+### 5.5 Rate limiting
+
+Every `/api` request is counted per client IP (per user where a limiter runs after authentication) in a fixed window, `RATE_LIMIT_WINDOW_MS` long. Auth and the public scoring/compare endpoints — the ones that trigger GitHub queries — have stricter buckets than the general API. Webhooks have their own generous bucket and are exempt from the general one, so legitimate GitHub deliveries, which arrive in bursts from shared ranges, are not dropped; signature verification still gates every delivery. `/health` and `/health/ready` are outside `/api` and unlimited.
+
+Over-limit requests get `429`, a `Retry-After` header, and `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` headers on every counted response. Retrying early does not extend the window.
+
+Counters live in process memory, so with more than one instance the effective limit is the configured limit times the instance count. Move the store behind a shared backend before scaling out horizontally. Client identity comes from `req.ip`, which follows `TRUST_PROXY_HOPS` — another reason that value must match the real topology.
 
 ## 6. Health endpoints
 

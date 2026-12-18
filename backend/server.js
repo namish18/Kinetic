@@ -23,6 +23,7 @@ import payoutLifecycleRoutes from './routes/payoutLifecycle.js';
 import treasuryAccountingRoutes from './routes/treasuryAccounting.js';
 import jobRoutes from './routes/jobs.js';
 import webhookRoutes from './routes/webhook.js';
+import { createApiRateLimiters } from './middleware/rateLimit.js';
 
 import { stopHelia } from './services/didService.js';
 import { ensureAlgorithmVersion } from './services/contributionService.js';
@@ -121,6 +122,27 @@ if (isProduction) {
 
 app.use(passport.initialize());
 app.use(passport.session());
+
+// Rate limiting (SEC-08). Buckets, tightest first in effect: auth and the
+// public scoring/compare endpoints (which trigger GitHub queries) are
+// stricter than the general API; webhooks have their own generous bucket
+// and are exempt from the general one so legitimate GitHub deliveries are
+// not dropped. Health probes sit outside /api and stay unlimited.
+const rateLimiters = createApiRateLimiters();
+app.use('/api', rateLimiters.api);
+app.use('/api/auth', rateLimiters.auth);
+app.use(
+    [
+        '/api/contribution/score',
+        '/api/contribution/compare',
+        '/api/contribution/me',
+        '/api/contribution/credentials/verify',
+        '/api/kinetic',
+        '/api/org/repositories/index',
+    ],
+    rateLimiters.scoring
+);
+app.use('/api/webhook', rateLimiters.webhook);
 
 app.use('/api/org/funding-epochs', fundingEpochRoutes);
 app.use('/api/auth', authRoutes);
