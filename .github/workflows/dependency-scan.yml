@@ -1,0 +1,90 @@
+name: Dependency Security Scan
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/package.json'
+      - 'backend/package-lock.json'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'scripts/dependency-audit.mjs'
+      - '.github/workflows/dependency-scan.yml'
+      - '.github/dependabot.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/package.json'
+      - 'backend/package-lock.json'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'scripts/dependency-audit.mjs'
+      - '.github/workflows/dependency-scan.yml'
+      - '.github/dependabot.yml'
+  schedule:
+    # Weekly scan so new advisories are detected without a dependency change.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-scan:
+    name: Dependency & Vulnerability Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Check lockfiles are consistent with manifests
+        run: |
+          set -euo pipefail
+          for dir in backend frontend; do
+            if [ ! -f "$dir/package-lock.json" ]; then
+              echo "::error::Missing $dir/package-lock.json"
+              exit 1
+            fi
+            echo "Checking $dir/package-lock.json against $dir/package.json"
+            (cd "$dir" && npm ci --ignore-scripts --dry-run --no-audit --no-fund)
+          done
+
+      - name: Run dependency audit
+        run: node scripts/dependency-audit.mjs backend frontend
+
+      - name: Upload scan report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-report
+          path: |
+            dependency-audit.sarif
+            dependency-audit-summary.md
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload SARIF to GitHub code scanning
+        # Fork pull requests receive a read-only token and cannot upload SARIF.
+        # Their results are still available in the job summary and artifact.
+        if: always() && hashFiles('dependency-audit.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: dependency-audit.sarif
+          category: npm-audit

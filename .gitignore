@@ -35,5 +35,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-
-frontend/package-lock.json
+# dependency scan outputs
+dependency-audit.sarif
+dependency-audit-summary.md
