@@ -1,0 +1,29 @@
+﻿{
+  "contributor": {
+    "githubHandle": "e2e-test-contributor",
+    "email": "e2e-contributor@example.test",
+    "walletAddress": "0x0000000000000000"
+  },
+  "organization": {
+    "name": "e2e-test-org",
+    "repo": "e2e-test-org/kinetic-sample"
+  },
+  "contribution": {
+    "prNumber": 99901,
+    "title": "feat: sample E2E contribution fixture",
+    "merged": true,
+    "filesChanged": 4,
+    "additions": 120,
+    "deletions": 25
+  },
+  "evidence": {
+    "referenceId": "e2e-evidence-99901",
+    "summary": "Automated E2E fixture evidence record"
+  },
+  "payoutProposal": {
+    "amount": 0,
+    "currency": "TEST",
+    "network": "local-emulator",
+    "status": "proposed"
+  }
+}
