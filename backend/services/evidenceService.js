@@ -1,3 +1,4 @@
+import { githubRequest } from './githubRequest.js';
 import { logger as structuredLogger } from './logger.js';
 ﻿import { createHash } from 'node:crypto';
 import { CID } from 'multiformats/cid';
@@ -51,7 +52,7 @@ export function isValidCid(value) {
  * The token is only used for the requests and is never part of the result.
  * If CI info can't be read, verified stays null instead of guessing.
  */
-export async function fetchCIEvidence({ repository, prNumber, commitSha, token, fetchFn = fetch }) {
+export async function fetchCIEvidence({ repository, prNumber, commitSha, token, fetchFn = githubRequest }) {
     const headers = {
         Accept: 'application/vnd.github.v3+json',
         ...(token && { Authorization: `Bearer ${token}` })
@@ -95,7 +96,7 @@ export function clearVisibilityCache() {
  * determined. Evidence goes to a public network, so callers treat anything
  * other than true as "do not publish". Definite answers are cached for an hour.
  */
-export async function fetchRepositoryVisibility({ repository, token, fetchFn = fetch, now = Date.now() }) {
+export async function fetchRepositoryVisibility({ repository, token, fetchFn = githubRequest, now = Date.now() }) {
     const key = String(repository || '').toLowerCase();
     const cached = visibilityCache.get(key);
     if (cached && now - cached.at < VISIBILITY_CACHE_MS) return cached.isPublic;

@@ -1,3 +1,4 @@
+import { githubRequest } from './githubRequest.js';
 /**
  * Proof-of-Build gate
  *
@@ -71,18 +72,21 @@ export function commitsForEvent({ headSha, mergeCommitSha }) {
 
 async function listRuns(repo, sha, headers) {
     try {
-        const res = await fetch(`${GITHUB_API}/repos/${repo}/actions/runs?head_sha=${sha}&per_page=${RUNS_PER_PAGE}`, { headers });
+        const res = await githubRequest(`${GITHUB_API}/repos/${repo}/actions/runs?head_sha=${sha}&per_page=${RUNS_PER_PAGE}`, { headers });
         if (!res.ok) {
             if (isRateLimited(res)) return { error: 'GitHub API rate limit exceeded', rateLimited: true };
             return { error: await githubErrorMessage(res) };
         }
         const data = await res.json();
-        const runs = data.workflow_runs || [];
+        if (!data || !Number.isInteger(data.total_count) || !Array.isArray(data.workflow_runs)) {
+            return { error: 'GitHub returned an invalid workflow run list' };
+        }
+        const runs = data.workflow_runs;
         // A failed run could be on a page we did not read, so an incomplete list proves nothing.
         if ((data.total_count || 0) > runs.length) return { error: `More than ${RUNS_PER_PAGE} workflow runs on commit ${sha}` };
         return { runs };
     } catch (error) {
-        return { error: `Could not reach GitHub: ${error.message}` };
+        return { error: `Could not reach GitHub: ${error.cause?.message || error.message}` };
     }
 }
 

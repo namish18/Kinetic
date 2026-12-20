@@ -1,3 +1,4 @@
+import { githubRequest } from '../services/githubRequest.js';
 import { logger } from '../services/logger.js';
 import express from 'express';
 
@@ -229,24 +230,27 @@ router.get('/repositories/:repoId/branches', authenticateToken, requireRole('org
         let allBranches = [];
         let page = 1;
         while (true) {
-            const ghRes = await fetch(
+            const ghRes = await githubRequest(
                 `https://api.github.com/repos/${repoName}/branches?per_page=100&page=${page}`,
                 { headers }
             );
             if (!ghRes.ok) {
-                const err = await ghRes.json().catch(() => ({}));
-                return res.status(ghRes.status).json({ error: err.message || 'GitHub API error' });
+                return res.status(ghRes.status === 404 ? 404 : 502).json({ error: ghRes.status === 404
+                    ? 'Repository not found or inaccessible on GitHub' : 'Could not retrieve GitHub branches' });
             }
             const data = await ghRes.json();
-            if (!Array.isArray(data) || data.length === 0) break;
+            if (!Array.isArray(data)) return res.status(502).json({ error: 'Invalid GitHub branch response' });
+            if (data.length === 0) break;
+            if (data.some(b => typeof b?.name !== 'string')) return res.status(502).json({ error: 'Invalid GitHub branch response' });
             allBranches = allBranches.concat(data.map(b => b.name));
             if (data.length < 100) break;
+            if (page >= 100) return res.status(502).json({ error: 'GitHub branch list exceeded the pagination limit' });
             page++;
         }
 
         res.json({ success: true, branches: allBranches });
     } catch (error) {
-        res.status(500).json({ error: 'Server error', message: error.message });
+        res.status(502).json({ error: 'Could not retrieve GitHub branches' });
     }
 });
 

@@ -1,3 +1,4 @@
+import { githubRequest } from './githubRequest.js';
 /**
  * Kinetic Core Mechanisms
  * Implements: Proof-of-Build (CI/CD Verification), Contribution Signal Evaluation,
@@ -75,7 +76,7 @@ export async function verifyProofOfBuild(ownerRepo, runId, token, { expectedShas
 
     let runData;
     try {
-        const response = await fetch(`https://api.github.com/repos/${ownerRepo}/actions/runs/${runId}`, {
+        const response = await githubRequest(`https://api.github.com/repos/${ownerRepo}/actions/runs/${runId}`, {
             headers: {
                 'Accept': 'application/vnd.github.v3+json',
                 'Authorization': `Bearer ${token}`
