@@ -36,7 +36,7 @@ export function retryWaitMs(response, now = Date.now()) {
     if (after != null) {
         const seconds = Number(after);
         if (Number.isFinite(seconds) && seconds >= 0) wait = seconds * 1000;
-        else {
+        else if (/^[A-Za-z]{3}, /.test(after)) {
             const date = Date.parse(after);
             if (Number.isFinite(date)) wait = Math.max(0, date - now);
         }
@@ -68,16 +68,25 @@ export async function githubRequest(input, init = {}, options = {}) {
     const sleep = options.sleep || ((ms, signal) => delay(ms, undefined, { signal }));
     const timeoutMs = options.timeoutMs ?? 10_000;
     const budgetMs = options.budgetMs ?? 20_000;
-    const maxRetries = safe ? (options.maxRetries ?? 3) : 0;
+    const maxRetries = safe ? Math.min(3, Math.max(0, options.maxRetries ?? 3)) : 0;
     const started = now();
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
         if (init.signal?.aborted) throw init.signal.reason || new Error('Request aborted');
+        const remaining = budgetMs - (now() - started);
+        if (remaining <= 0) throw new GitHubApiError('GITHUB_TIMEOUT', 'GitHub request budget exhausted', { retryable: true });
         const controller = new AbortController();
         const abort = () => controller.abort(init.signal.reason);
         init.signal?.addEventListener('abort', abort, { once: true });
-        const timer = setTimeout(() => controller.abort(new Error('GitHub request timed out')), timeoutMs);
+        const timer = setTimeout(() => controller.abort(new Error('GitHub request timed out')), Math.min(timeoutMs, remaining));
         try {
-            const response = await fetchImpl(url, { ...init, method, signal: controller.signal });
+            let response = await fetchImpl(url, { ...init, method, redirect: 'error', signal: controller.signal });
+            // Read the body while the attempt timeout and caller cancellation still apply.
+            if (typeof response?.arrayBuffer === 'function') {
+                const body = await response.arrayBuffer();
+                response = new Response([204, 205, 304].includes(response.status) || method === 'HEAD' ? null : body, {
+                    status: response.status, statusText: response.statusText, headers: response.headers
+                });
+            }
             if (!response || typeof response.ok !== 'boolean' || !response.headers?.get) {
                 throw new GitHubApiError('GITHUB_INVALID_RESPONSE', 'Invalid GitHub response');
             }
@@ -89,7 +98,7 @@ export async function githubRequest(input, init = {}, options = {}) {
             if (rateLimited) recognizedRateLimits.add(response);
             if (!safe || attempt === maxRetries || (!rateLimited && !RETRY_STATUS.has(response.status))) return response;
             const wait = rateLimited ? Math.max(1000, retryWaitMs(response, now())) : Math.min(8000, 1000 * 2 ** attempt + Math.floor((options.random || Math.random)() * 250));
-            if (wait > budgetMs - (now() - started)) return response;
+            if (wait >= budgetMs - (now() - started)) return response;
             logger.warn('github.request.retry', { githubStatus: response.status, retryAttempt: attempt + 1, retryDelayMs: wait });
             clearTimeout(timer);
             await sleep(wait, init.signal);
@@ -98,12 +107,12 @@ export async function githubRequest(input, init = {}, options = {}) {
             if (error instanceof GitHubApiError) throw error;
             const timeout = controller.signal.aborted;
             const code = timeout ? 'GITHUB_TIMEOUT' : 'GITHUB_NETWORK_ERROR';
-            const transient = timeout || TRANSIENT.has(error?.code) || error instanceof TypeError;
+            const transient = timeout || TRANSIENT.has(error?.code) || TRANSIENT.has(error?.cause?.code);
             if (!safe || !transient || attempt === maxRetries) {
                 throw new GitHubApiError(code, timeout ? 'GitHub request timed out' : 'Could not reach GitHub', { retryable: transient, cause: error });
             }
             const wait = Math.min(8000, 1000 * 2 ** attempt + Math.floor((options.random || Math.random)() * 250));
-            if (wait > budgetMs - (now() - started)) throw new GitHubApiError(code, 'Could not reach GitHub within the retry budget', { retryable: true, cause: error });
+            if (wait >= budgetMs - (now() - started)) throw new GitHubApiError(code, 'Could not reach GitHub within the retry budget', { retryable: true, cause: error });
             logger.warn('github.request.retry', { retryAttempt: attempt + 1, retryDelayMs: wait });
             clearTimeout(timer);
             await sleep(wait, init.signal);
@@ -117,7 +126,9 @@ export async function githubRequest(input, init = {}, options = {}) {
 export function githubNextLink(response, currentUrl, seen = new Set()) {
     const link = response.headers.get('link');
     if (!link) return null;
-    const next = link.split(',').find(part => /;\s*rel="?next"?\s*$/i.test(part.trim()));
+    const parts = link.split(',');
+    if (parts.some(part => !/^\s*<[^>]+>\s*;/.test(part))) throw new GitHubApiError('GITHUB_PAGINATION_ERROR', 'Invalid GitHub pagination header');
+    const next = parts.find(part => /;\s*rel="?next"?(?:\s*;|\s*$)/i.test(part.trim()));
     if (!next) return null;
     const match = next.match(/^\s*<([^>]+)>/);
     if (!match) throw new GitHubApiError('GITHUB_PAGINATION_ERROR', 'Invalid GitHub pagination link');

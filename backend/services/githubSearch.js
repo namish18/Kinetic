@@ -211,7 +211,7 @@ export async function fetchPRReviews(prUrl, headers, options = {}) {
                 rateLimited: false,
                 resetAt: null,
                 error: err.message || 'Network error fetching reviews',
-                data: items,
+                data: [],
                 requests
             };
         }
@@ -223,7 +223,7 @@ export async function fetchPRReviews(prUrl, headers, options = {}) {
                 rateLimited: isRateLimited(res),
                 resetAt: rateLimitResetAt(res),
                 error: await githubErrorMessage(res),
-                data: items,
+                data: [],
                 requests
             };
         }
@@ -260,7 +260,7 @@ export async function fetchPRReviewComments(prUrl, headers, options = {}) {
                 rateLimited: false,
                 resetAt: null,
                 error: err.message || 'Network error fetching review comments',
-                data: items,
+                data: [],
                 requests
             };
         }
@@ -272,7 +272,7 @@ export async function fetchPRReviewComments(prUrl, headers, options = {}) {
                 rateLimited: isRateLimited(res),
                 resetAt: rateLimitResetAt(res),
                 error: await githubErrorMessage(res),
-                data: items,
+                data: [],
                 requests
             };
         }
@@ -498,6 +498,11 @@ export async function fetchPRFilesBatch(prs, headers, options = {}) {
             }
             files.push(...page);
             nextFilesUrl = nextLink(response, nextFilesUrl, seenFiles);
+        }
+
+        if (files.length >= 3000 && (!Number.isInteger(pr.changed_files) || pr.changed_files > files.length)) {
+            state.errors++;
+            return { files: [], error: 'GitHub changed-file list is truncated' };
         }
 
         const repoMatch = prUrl.match(/api\.github\.com\/repos\/([^/]+\/[^/]+)\/pulls\//);

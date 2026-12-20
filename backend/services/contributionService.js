@@ -503,7 +503,7 @@ export async function computeContributionScore(username, token, options = {}) {
             fetchReviews: true
         });
 
-        if (sync.partial || sync.incomplete || sync.truncated) {
+        if (sync.partial || sync.incomplete || sync.truncated || sync.historyTruncated?.length) {
             throw new Error('GitHub contribution data is incomplete; scoring was not updated');
         }
 
@@ -869,7 +869,7 @@ export async function computeOrgContributors(orgId, token, { throwOnError = fals
             fetchReviews: true
         });
 
-        if (sync.partial || sync.incomplete || sync.truncated) {
+        if (sync.partial || sync.incomplete || sync.truncated || sync.historyTruncated?.length) {
             throw new Error('GitHub contribution data is incomplete; scoring was not updated');
         }
 

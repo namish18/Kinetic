@@ -72,7 +72,10 @@ export async function fetchCIEvidence({ repository, prNumber, commitSha, token, 
         if (!res.ok) return empty;
 
         const data = await res.json();
-        const runs = (data.check_runs || []).map(r => ({
+        if (!Array.isArray(data?.check_runs) ||
+            (Number.isInteger(data.total_count) && data.total_count > data.check_runs.length) ||
+            res.headers?.get?.('link')?.includes('rel="next"')) return empty;
+        const runs = data.check_runs.map(r => ({
             name: r.name,
             status: r.status,
             conclusion: r.conclusion ?? null

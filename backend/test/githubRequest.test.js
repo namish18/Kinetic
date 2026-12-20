@@ -103,3 +103,54 @@ test('invalid responses and unsafe URLs fail closed', async () => {
     await assert.rejects(githubRequest(url, {}, { fetchImpl: async () => null }), { code: 'GITHUB_INVALID_RESPONSE' });
     await assert.rejects(githubRequest('https://evil.example/', {}, { fetchImpl: () => assert.fail('network called') }), { code: 'GITHUB_INVALID_URL' });
 });
+
+test('attempts cannot start after the total deadline', async () => {
+    let time = 0;
+    let calls = 0;
+    const result = await githubRequest(url, {}, {
+        now: () => time, budgetMs: 1000, random: () => 0,
+        fetchImpl: async () => { calls++; return response(503); },
+        sleep: async ms => { time += ms; }
+    });
+    assert.equal(result.status, 503);
+    assert.equal(calls, 1);
+});
+
+test('body consumption remains covered by the request timeout', async () => {
+    await assert.rejects(githubRequest(url, {}, {
+        timeoutMs: 5, maxRetries: 0,
+        fetchImpl: async (_url, { signal, redirect }) => {
+            assert.equal(redirect, 'error');
+            return new Response(new ReadableStream({
+                start(controller) {
+                    signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+                }
+            }));
+        }
+    }), { code: 'GITHUB_TIMEOUT' });
+});
+
+test('native fetch transient cause retries, permanent TypeError does not', async () => {
+    let calls = 0;
+    const result = await githubRequest(url, {}, {
+        fetchImpl: async () => {
+            if (++calls === 1) throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'EAI_AGAIN' }) });
+            return response(200);
+        }, sleep: async () => {}, random: () => 0
+    });
+    assert.equal(result.status, 200);
+    assert.equal(calls, 2);
+    await assert.rejects(githubRequest(url, {}, {
+        fetchImpl: async () => { throw new TypeError('bad request configuration'); },
+        sleep: () => assert.fail('permanent failure retried')
+    }), { retryable: false });
+});
+
+test('malformed pagination cannot look like a complete last page', () => {
+    assert.throws(() => githubNextLink(response(200, { link: 'broken pagination' }), url), { code: 'GITHUB_PAGINATION_ERROR' });
+    assert.equal(githubNextLink(response(200, { link: `<${url}?page=2>; rel="next"; type="application/json"` }), url), `${url}?page=2`);
+});
+
+test('malformed negative retry-after does not become an expired calendar date', () => {
+    assert.equal(retryWaitMs(response(429, { 'retry-after': '-1' })), 60000);
+});

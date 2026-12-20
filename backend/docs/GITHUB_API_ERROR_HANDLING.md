@@ -42,3 +42,18 @@ responses and require no GitHub token.
 
 The existing search 1,000-result cap and Proof-of-Build 100-run bound remain.
 Both are reported as incomplete or unknown so they cannot justify a new score.
+
+## Follow-up hardening
+
+The total request deadline now bounds each attempt, including response-body
+consumption. Redirects are rejected before credentials can be forwarded.
+Native fetch errors are retried only for recognized transient error codes,
+including codes in the underlying cause. Invalid retry headers use the
+conservative rate-limit fallback.
+
+Malformed pagination headers fail explicitly. Failed review pages return no
+accumulated records. Check-run evidence with remaining pages stays unknown,
+and the changed-file endpoint's 3,000-file ceiling is treated as incomplete
+when completeness cannot be established. Persisted history-truncation markers
+also block scoring on subsequent incremental syncs; these repositories need a
+complete historical backfill before scoring can resume.
