@@ -1,0 +1,193 @@
+{
+  "datasetVersion": "1.0.0",
+  "algorithmReference": "contribution_algo.md",
+  "description": "Deterministic benchmark dataset for evaluating Kinetic MSTS contribution scoring consistency, bounds, anti-gaming thresholds, and cross-version regression behavior.",
+  "entries": [
+    {
+      "id": "bench_core_feature_high_impact",
+      "category": "feature",
+      "description": "Major high-priority feature delivery with substantial code changes, multiple commits, and thorough review feedback.",
+      "prInput": {
+        "additions": 650,
+        "deletions": 120,
+        "changed_files": 12,
+        "commits": 8,
+        "review_comments": 6,
+        "merged": true,
+        "labels": [{ "name": "priority: high" }]
+      },
+      "weights": { "impact": 0.2, "complexity": 0.2, "quality": 0.2, "review": 0.2, "priority": 0.2 },
+      "context": { "reputation": 250 },
+      "expected": {
+        "accepted": true,
+        "minScore": 1.0,
+        "maxScore": 1.45
+      }
+    },
+    {
+      "id": "bench_substantial_refactor",
+      "category": "refactor",
+      "description": "Codebase cleanup where deletions exceed additions, triggering maintainability/refactor quality credit.",
+      "prInput": {
+        "additions": 140,
+        "deletions": 420,
+        "changed_files": 8,
+        "commits": 4,
+        "review_comments": 4,
+        "merged": true,
+        "labels": [{ "name": "refactor" }]
+      },
+      "weights": { "impact": 0.2, "complexity": 0.2, "quality": 0.2, "review": 0.2, "priority": 0.2 },
+      "context": { "reputation": 100 },
+      "expected": {
+        "accepted": true,
+        "minScore": 0.75,
+        "maxScore": 1.25
+      }
+    },
+    {
+      "id": "bench_critical_bugfix",
+      "category": "bugfix",
+      "description": "Targeted critical bug fix with moderate diff size, priority label, and active review discussion.",
+      "prInput": {
+        "additions": 45,
+        "deletions": 18,
+        "changed_files": 3,
+        "commits": 2,
+        "review_comments": 3,
+        "merged": true,
+        "labels": [{ "name": "critical" }]
+      },
+      "weights": { "impact": 0.2, "complexity": 0.2, "quality": 0.2, "review": 0.2, "priority": 0.2 },
+      "context": { "reputation": 50 },
+      "expected": {
+        "accepted": true,
+        "minScore": 0.65,
+        "maxScore": 1.15
+      }
+    },
+    {
+      "id": "bench_docs_update",
+      "category": "documentation",
+      "description": "Legitimate multi-file documentation update that passes anti-spam filters without artificial inflation.",
+      "prInput": {
+        "additions": 90,
+        "deletions": 15,
+        "changed_files": 4,
+        "commits": 2,
+        "review_comments": 1,
+        "merged": true,
+        "labels": [{ "name": "documentation" }]
+      },
+      "weights": { "impact": 0.2, "complexity": 0.2, "quality": 0.2, "review": 0.2, "priority": 0.2 },
+      "context": { "reputation": 20 },
+      "expected": {
+        "accepted": true,
+        "minScore": 0.45,
+        "maxScore": 0.85
+      }
+    },
+    {
+      "id": "bench_veteran_reputation_boost",
+      "category": "reputation_comparison",
+      "description": "Identical medium feature PR submitted by a high-reputation contributor (reputation=500) to verify bounded reputation multiplier.",
+      "prInput": {
+        "additions": 200,
+        "deletions": 40,
+        "changed_files": 5,
+        "commits": 3,
+        "review_comments": 2,
+        "merged": true,
+        "labels": []
+      },
+      "weights": { "impact": 0.2, "complexity": 0.2, "quality": 0.2, "review": 0.2, "priority": 0.2 },
+      "context": { "reputation": 500 },
+      "expected": {
+        "accepted": true,
+        "minScore": 0.70,
+        "maxScore": 1.15
+      }
+    },
+    {
+      "id": "bench_newcomer_zero_reputation",
+      "category": "reputation_comparison",
+      "description": "Identical medium feature PR submitted by a new contributor (reputation=0) ensuring fair baseline entry.",
+      "prInput": {
+        "additions": 200,
+        "deletions": 40,
+        "changed_files": 5,
+        "commits": 3,
+        "review_comments": 2,
+        "merged": true,
+        "labels": []
+      },
+      "weights": { "impact": 0.2, "complexity": 0.2, "quality": 0.2, "review": 0.2, "priority": 0.2 },
+      "context": { "reputation": 0 },
+      "expected": {
+        "accepted": true,
+        "minScore": 0.45,
+        "maxScore": 0.75
+      }
+    },
+    {
+      "id": "bench_extreme_loc_outlier",
+      "category": "edge_case",
+      "description": "Massive generated/vendor diff (50,000 lines) verifying logarithmic complexity saturation caps upper bound safely.",
+      "prInput": {
+        "additions": 45000,
+        "deletions": 5000,
+        "changed_files": 15,
+        "commits": 10,
+        "review_comments": 5,
+        "merged": true,
+        "labels": []
+      },
+      "weights": { "impact": 0.2, "complexity": 0.2, "quality": 0.2, "review": 0.2, "priority": 0.2 },
+      "context": { "reputation": 100 },
+      "expected": {
+        "accepted": true,
+        "minScore": 0.85,
+        "maxScore": 1.35
+      }
+    },
+    {
+      "id": "bench_micro_spam_filtered",
+      "category": "anti_gaming",
+      "description": "Trivial 1-line unmerged micro-PR filtered out by the spam/micro-PR anti-gaming guard.",
+      "prInput": {
+        "additions": 1,
+        "deletions": 0,
+        "changed_files": 1,
+        "commits": 1,
+        "review_comments": 0,
+        "merged": false,
+        "labels": []
+      },
+      "weights": { "impact": 0.2, "complexity": 0.2, "quality": 0.2, "review": 0.2, "priority": 0.2 },
+      "context": { "reputation": 0 },
+      "expected": {
+        "accepted": false,
+        "minScore": 0,
+        "maxScore": 0,
+        "expectedReason": "Failed spam / micro PR filter"
+      }
+    }
+  ],
+  "orderingInvariants": [
+    {
+      "higherId": "bench_core_feature_high_impact",
+      "lowerId": "bench_docs_update",
+      "rationale": "High-priority multi-file feature delivery must score higher than a routine documentation update."
+    },
+    {
+      "higherId": "bench_docs_update",
+      "lowerId": "bench_micro_spam_filtered",
+      "rationale": "Legitimate documentation update must outscore a filtered micro-PR."
+    },
+    {
+      "higherId": "bench_veteran_reputation_boost",
+      "lowerId": "bench_newcomer_zero_reputation",
+      "rationale": "Established contributor reputation applies a bounded positive multiplier over zero reputation for identical PR metrics."
+    }
+  ]
+}
