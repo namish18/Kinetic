@@ -1,3 +1,4 @@
+import { githubRequest } from './githubRequest.js';
 import { logger } from './logger.js';
 /**
  * Contribution Scoring Service — based on contribution_algo.md
@@ -157,8 +158,12 @@ export async function getContributorReputation(username, token, customWeights = 
 
     try {
         const searchQuery = `author:${username} is:pr is:merged updated:>2024-01-01`;
-        const searchRes = await fetch(`https://api.github.com/search/issues?q=${encodeURIComponent(searchQuery)}&per_page=15`, { headers });
+        const searchRes = await githubRequest(`https://api.github.com/search/issues?q=${encodeURIComponent(searchQuery)}&per_page=15`, { headers });
+        if (!searchRes.ok) throw new Error(`GitHub search failed (HTTP ${searchRes.status})`);
         const searchData = await searchRes.json();
+        if (!Array.isArray(searchData?.items) || !Number.isInteger(searchData.total_count) || searchData.incomplete_results) {
+            throw new Error('GitHub search returned incomplete data');
+        }
 
         if (!searchData.items || searchData.items.length === 0) {
             return {
@@ -171,16 +176,15 @@ export async function getContributorReputation(username, token, customWeights = 
         const prs = [];
         for (const item of searchData.items.slice(0, 10)) {
             const prUrl = item.pull_request?.url;
-            if (!prUrl) continue;
-            try {
-                const prRes = await fetch(prUrl, { headers });
+            if (!prUrl) throw new Error('GitHub search item is missing a pull request URL');
+            {
+                const prRes = await githubRequest(prUrl, { headers });
+                if (!prRes.ok) throw new Error(`GitHub pull request failed (HTTP ${prRes.status})`);
                 const prData = await prRes.json();
                 prs.push({
                     prData,
                     metrics: extractPRMetrics(prData)
                 });
-            } catch {
-                // Ignore individual PR fetch failures
             }
         }
 
@@ -199,11 +203,7 @@ export async function getContributorReputation(username, token, customWeights = 
     }
     catch (err) {
         logger.error('scoring.reputation.fetch_failed');
-        return {
-            reputation: 0,
-            evidence: { acceptedPRs: 0, avgReviewScore: 0, historicalImpact: 0, consistency: 0, lastCalculated: new Date() },
-            weights: { ...DEFAULT_REPUTATION_WEIGHTS, ...customWeights }
-        };
+        throw err;
     }
 }
 
@@ -502,6 +502,10 @@ export async function computeContributionScore(username, token, options = {}) {
             headers,
             fetchReviews: true
         });
+
+        if (sync.partial || sync.incomplete || sync.truncated || sync.historyTruncated?.length) {
+            throw new Error('GitHub contribution data is incomplete; scoring was not updated');
+        }
 
         const scoringFilter = {
             authorKey,
@@ -864,6 +868,10 @@ export async function computeOrgContributors(orgId, token, { throwOnError = fals
             headers,
             fetchReviews: true
         });
+
+        if (sync.partial || sync.incomplete || sync.truncated || sync.historyTruncated?.length) {
+            throw new Error('GitHub contribution data is incomplete; scoring was not updated');
+        }
 
         const scoringFilter = {
             type: 'pr_merge',

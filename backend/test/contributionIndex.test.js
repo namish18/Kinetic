@@ -466,6 +466,27 @@ test('syncIndex: GitHub unavailable marks the result stale and keeps cursors', a
     assert.equal(meta.detailRequests, 0);
 });
 
+test('syncIndex does not persist a search page when a later page fails', async () => {
+    const { Event, SyncState, calls } = fakeModels();
+    let page = 0;
+    globalThis.fetch = async () => {
+        page++;
+        if (page === 1) return jsonResponse({ total_count: 2, items: [searchItem(7)] }, {
+            headers: { link: '<https://api.github.com/search/issues?q=x&page=2>; rel="next"' }
+        });
+        return jsonResponse({ message: 'Bad credentials' }, { status: 401 });
+    };
+    const meta = await syncIndex({
+        scopes: [{ key: 'author:alice', qualifier: 'author:alice' }],
+        detailFilter: { authorKey: 'alice' }, registeredKeys: new Set(['nodejs/node']),
+        headers: {}, Event, SyncState, now: NOW
+    });
+    assert.equal(meta.stale, true);
+    assert.equal(meta.newEvents, 0);
+    assert.equal(calls.eventWrites.length, 0);
+    assert.equal(calls.cursorUpdates.length, 0);
+});
+
 test('needsDetails backfills contribution classification on older indexed events', () => {
     const oldEvent = {
         repoKey: 'nodejs/node',

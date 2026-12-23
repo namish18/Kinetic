@@ -408,9 +408,12 @@ export async function syncIndex({
         const search = await fetchAllSearchResults(query, headers, fullHistory ? { sort: 'updated', order: 'desc' } : {});
         meta.searchRequests += search.requests;
 
-        const written = await upsertEvents(Event, search.items, now);
-        meta.newEvents += written.upserted;
-        meta.alreadyIndexed += written.duplicates;
+        // A failed intermediate page must not persist an apparently complete search.
+        if (!search.error && !search.incomplete) {
+            const written = await upsertEvents(Event, search.items, now);
+            meta.newEvents += written.upserted;
+            meta.alreadyIndexed += written.duplicates;
+        }
 
         meta.truncated ||= search.truncated;
         meta.incomplete ||= search.incomplete;

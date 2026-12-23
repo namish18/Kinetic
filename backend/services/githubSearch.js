@@ -1,3 +1,4 @@
+import { githubRequest, githubNextLink, GitHubApiError, isGitHubRateLimit } from './githubRequest.js';
 import { logger } from './logger.js';
 /**
  * GitHub Search helpers
@@ -16,7 +17,7 @@ const SEARCH_RESULT_CAP = 1000;
  */
 export function isRateLimited(res) {
     if (res.status !== 403 && res.status !== 429) return false;
-    return res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after');
+    return isGitHubRateLimit(res);
 }
 
 /**
@@ -48,11 +49,8 @@ export async function githubErrorMessage(res) {
     return `GitHub API ${res.status}${detail ? `: ${detail}` : ''}`;
 }
 
-function nextLink(res) {
-    const link = res.headers.get('link');
-    if (!link) return null;
-    const match = link.match(/<([^>]+)>\s*;\s*rel="next"/);
-    return match ? match[1] : null;
+function nextLink(res, url, seen) {
+    return githubNextLink(res, url, seen);
 }
 
 /**
@@ -83,9 +81,10 @@ export async function fetchAllSearchResults(query, headers, options = {}) {
     const sort = options.sort ? `&sort=${options.sort}&order=${options.order || 'desc'}` : '';
     let url = `${GITHUB_API}/search/issues?q=${encodeURIComponent(query)}&per_page=${perPage}${sort}`;
 
+    const seen = new Set();
     while (url) {
         result.requests++;
-        const res = await fetch(url, { headers });
+        const res = await githubRequest(url, { headers });
 
         if (!res.ok) {
             if (isRateLimited(res)) {
@@ -99,9 +98,13 @@ export async function fetchAllSearchResults(query, headers, options = {}) {
         }
 
         const data = await res.json();
-        result.totalCount = data.total_count || 0;
+        if (!data || !Number.isInteger(data.total_count) || !Array.isArray(data.items) ||
+            (data.incomplete_results !== undefined && typeof data.incomplete_results !== 'boolean')) {
+            throw new GitHubApiError('GITHUB_INVALID_RESPONSE', 'Invalid GitHub search response');
+        }
+        result.totalCount = data.total_count;
         if (data.incomplete_results) result.incomplete = true;
-        result.items.push(...(data.items || []));
+        result.items.push(...data.items);
 
         if (result.items.length >= maxResults) {
             result.items = result.items.slice(0, maxResults);
@@ -109,7 +112,11 @@ export async function fetchAllSearchResults(query, headers, options = {}) {
             break;
         }
 
-        url = nextLink(res);
+        const next = nextLink(res, url, seen);
+        if (!next && result.items.length < Math.min(result.totalCount, maxResults)) {
+            throw new GitHubApiError('GITHUB_INCOMPLETE_RESPONSE', 'GitHub search omitted remaining results');
+        }
+        url = next;
     }
 
     if (result.truncated) {
@@ -159,7 +166,7 @@ export async function fetchPRDetails(prUrls, headers, options = {}) {
         state.requests++;
         let res;
         try {
-            res = await fetch(url, { headers });
+            res = await githubRequest(url, { headers });
         } catch {
             state.errors++;
             return null;
@@ -173,7 +180,9 @@ export async function fetchPRDetails(prUrls, headers, options = {}) {
             }
             return null;
         }
-        return res.json();
+        const data = await res.json();
+        if (!data || typeof data !== 'object' || Array.isArray(data)) { state.errors++; return null; }
+        return data;
     });
 
     return { prs, ...state };
@@ -189,11 +198,12 @@ export async function fetchPRReviews(prUrl, headers, options = {}) {
     const items = [];
     let requests = 0;
 
+    const seen = new Set();
     while (url) {
         requests++;
         let res;
         try {
-            res = await fetch(url, { headers });
+            res = await githubRequest(url, { headers });
         } catch (err) {
             return {
                 ok: false,
@@ -201,7 +211,7 @@ export async function fetchPRReviews(prUrl, headers, options = {}) {
                 rateLimited: false,
                 resetAt: null,
                 error: err.message || 'Network error fetching reviews',
-                data: items,
+                data: [],
                 requests
             };
         }
@@ -213,16 +223,15 @@ export async function fetchPRReviews(prUrl, headers, options = {}) {
                 rateLimited: isRateLimited(res),
                 resetAt: rateLimitResetAt(res),
                 error: await githubErrorMessage(res),
-                data: items,
+                data: [],
                 requests
             };
         }
 
         const data = await res.json();
-        if (Array.isArray(data)) {
-            items.push(...data);
-        }
-        url = nextLink(res);
+        if (!Array.isArray(data)) throw new GitHubApiError('GITHUB_INVALID_RESPONSE', 'Invalid GitHub review response');
+        items.push(...data);
+        url = nextLink(res, url, seen);
     }
 
     return { ok: true, data: items, rateLimited: false, error: null, requests };
@@ -238,11 +247,12 @@ export async function fetchPRReviewComments(prUrl, headers, options = {}) {
     const items = [];
     let requests = 0;
 
+    const seen = new Set();
     while (url) {
         requests++;
         let res;
         try {
-            res = await fetch(url, { headers });
+            res = await githubRequest(url, { headers });
         } catch (err) {
             return {
                 ok: false,
@@ -250,7 +260,7 @@ export async function fetchPRReviewComments(prUrl, headers, options = {}) {
                 rateLimited: false,
                 resetAt: null,
                 error: err.message || 'Network error fetching review comments',
-                data: items,
+                data: [],
                 requests
             };
         }
@@ -262,16 +272,15 @@ export async function fetchPRReviewComments(prUrl, headers, options = {}) {
                 rateLimited: isRateLimited(res),
                 resetAt: rateLimitResetAt(res),
                 error: await githubErrorMessage(res),
-                data: items,
+                data: [],
                 requests
             };
         }
 
         const data = await res.json();
-        if (Array.isArray(data)) {
-            items.push(...data);
-        }
-        url = nextLink(res);
+        if (!Array.isArray(data)) throw new GitHubApiError('GITHUB_INVALID_RESPONSE', 'Invalid GitHub review response');
+        items.push(...data);
+        url = nextLink(res, url, seen);
     }
 
     return { ok: true, data: items, rateLimited: false, error: null, requests };
@@ -340,11 +349,12 @@ export async function fetchPRReviewsBatch(prUrls, headers, options = {}) {
 
         // 1. Fetch all pages of reviews
         let nextReviewsUrl = `${url}/reviews?per_page=${perPage}`;
+        const seenReviews = new Set();
         while (nextReviewsUrl) {
             state.requests++;
             let res;
             try {
-                res = await fetch(nextReviewsUrl, { headers });
+                res = await githubRequest(nextReviewsUrl, { headers });
             } catch (err) {
                 state.errors++;
                 reviewsOk = false;
@@ -365,10 +375,14 @@ export async function fetchPRReviewsBatch(prUrls, headers, options = {}) {
             }
 
             const data = await res.json();
-            if (Array.isArray(data)) {
-                reviews.push(...data);
+            if (!Array.isArray(data)) {
+                reviewsOk = false;
+                state.errors++;
+                errors.push('Invalid GitHub review response');
+                break;
             }
-            nextReviewsUrl = nextLink(res);
+            reviews.push(...data);
+            nextReviewsUrl = nextLink(res, nextReviewsUrl, seenReviews);
         }
 
         if (state.rateLimited) return null;
@@ -376,11 +390,12 @@ export async function fetchPRReviewsBatch(prUrls, headers, options = {}) {
         // 2. Fetch all pages of comments if enabled and reviews fetch did not fail
         if (options.fetchComments !== false && reviewsOk) {
             let nextCommentsUrl = `${url}/comments?per_page=${perPage}`;
+            const seenComments = new Set();
             while (nextCommentsUrl) {
                 state.requests++;
                 let res;
                 try {
-                    res = await fetch(nextCommentsUrl, { headers });
+                    res = await githubRequest(nextCommentsUrl, { headers });
                 } catch (err) {
                     state.errors++;
                     commentsOk = false;
@@ -401,10 +416,14 @@ export async function fetchPRReviewsBatch(prUrls, headers, options = {}) {
                 }
 
                 const data = await res.json();
-                if (Array.isArray(data)) {
-                    comments.push(...data);
+                if (!Array.isArray(data)) {
+                    commentsOk = false;
+                    state.errors++;
+                    errors.push('Invalid GitHub review comment response');
+                    break;
                 }
-                nextCommentsUrl = nextLink(res);
+                comments.push(...data);
+                nextCommentsUrl = nextLink(res, nextCommentsUrl, seenComments);
             }
         } else if (options.fetchComments === false) {
             commentsOk = true;
@@ -445,11 +464,12 @@ export async function fetchPRFilesBatch(prs, headers, options = {}) {
 
         const files = [];
         let nextFilesUrl = `${prUrl}/files?per_page=100`;
+        const seenFiles = new Set();
         while (nextFilesUrl) {
             let response;
             try {
                 state.requests++;
-                response = await fetch(nextFilesUrl, { headers });
+                response = await githubRequest(nextFilesUrl, { headers });
             } catch (error) {
                 state.errors++;
                 return { files, error: error.message || 'Could not fetch changed files' };
@@ -477,7 +497,12 @@ export async function fetchPRFilesBatch(prs, headers, options = {}) {
                 return { files, error: 'GitHub changed-file response was not an array' };
             }
             files.push(...page);
-            nextFilesUrl = nextLink(response);
+            nextFilesUrl = nextLink(response, nextFilesUrl, seenFiles);
+        }
+
+        if (files.length >= 3000 && (!Number.isInteger(pr.changed_files) || pr.changed_files > files.length)) {
+            state.errors++;
+            return { files: [], error: 'GitHub changed-file list is truncated' };
         }
 
         const repoMatch = prUrl.match(/api\.github\.com\/repos\/([^/]+\/[^/]+)\/pulls\//);
@@ -493,7 +518,7 @@ export async function fetchPRFilesBatch(prs, headers, options = {}) {
             try {
                 state.requests++;
                 const rawUrl = `https://raw.githubusercontent.com/${repoName}/${sha}/${file.filename.split('/').map(encodeURIComponent).join('/')}`;
-                const rawResponse = await fetch(rawUrl, { headers });
+                const rawResponse = await githubRequest(rawUrl, { headers: { Accept: headers.Accept || headers.accept || '*/*' } }, { allowRaw: true });
                 if (rawResponse.ok) {
                     const source = await rawResponse.text();
                     if (source.length <= 1_000_000) file.source = source;

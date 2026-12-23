@@ -1,3 +1,4 @@
+import { githubRequest, githubNextLink, GitHubApiError } from './githubRequest.js';
 import User from '../models/User.js';
 import Contribution from '../models/Contribution.js';
 
@@ -13,18 +14,17 @@ export async function fetchRepoPullRequests(repoName, pat = process.env.GITHUB_P
         headers['Authorization'] = `Bearer ${pat}`;
     }
 
-    const res = await fetch(
-        `https://api.github.com/repos/${repoName}/pulls?state=closed&per_page=50`,
-        { headers }
-    );
-
-    if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(`GitHub API (${res.status}) for ${repoName}: ${errBody.message || res.statusText}`);
+    const pulls = [];
+    const seen = new Set();
+    let url = `https://api.github.com/repos/${repoName}/pulls?state=closed&per_page=50`;
+    while (url) {
+        const res = await githubRequest(url, { headers });
+        if (!res.ok) throw new GitHubApiError('GITHUB_REQUEST_FAILED', 'Could not list repository pull requests', { githubStatus: res.status });
+        const page = await res.json();
+        if (!Array.isArray(page)) throw new GitHubApiError('GITHUB_INVALID_RESPONSE', 'Invalid GitHub pull request list');
+        pulls.push(...page);
+        url = githubNextLink(res, url, seen);
     }
-
-    const pulls = await res.json();
-    if (!Array.isArray(pulls)) return [];
 
     // Filter to merged PRs targeting configured branches (or all merged if targetBranches is empty)
     return pulls.filter(pr => {

@@ -1,3 +1,4 @@
+import { githubRequest, isGitHubRateLimit } from './githubRequest.js';
 const GITHUB_API = "https://api.github.com";
 const OWNER_OR_REPO_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$/;
 
@@ -43,7 +44,7 @@ export function normalizeGitHubRepository(input) {
  * on a repository. The OAuth token must belong to the organization user,
  * not to Kinetic's shared server integration.
  */
-export async function verifyRepositoryAdminAccess(repository, accessToken, fetchImpl = fetch) {
+export async function verifyRepositoryAdminAccess(repository, accessToken, fetchImpl = githubRequest) {
     if (typeof accessToken !== "string" || accessToken.length === 0) {
         return {
             authorized: false,
@@ -78,7 +79,9 @@ export async function verifyRepositoryAdminAccess(repository, accessToken, fetch
                     "X-GitHub-Api-Version": "2022-11-28",
                     "User-Agent": "Kinetic-App",
                 },
-            }
+            },
+            // Permission checks fail closed quickly; the caller can retry the action.
+            { maxRetries: 0 }
         );
     } catch {
         return {
@@ -108,9 +111,9 @@ export async function verifyRepositoryAdminAccess(repository, accessToken, fetch
     }
 
     if (response.status === 403 || response.status === 429) {
-        const remaining = response.headers?.get?.("x-ratelimit-remaining");
         const retryAfter = response.headers?.get?.("retry-after");
-        const rateLimited = response.status === 429 || remaining === "0" || Boolean(retryAfter);
+        const body = await response.json().catch(() => null);
+        const rateLimited = isGitHubRateLimit(response, body);
         return {
             authorized: false,
             code: rateLimited ? "github_rate_limited" : "github_permission_check_forbidden",

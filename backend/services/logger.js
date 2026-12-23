@@ -10,6 +10,7 @@ const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIO
 const NUMERIC_FIELDS = [
     'statusCode', 'durationMs', 'prNumber', 'score', 'payoutAmount',
     'repositoryCount', 'newEvents', 'alreadyIndexed', 'maxResults', 'totalCount', 'port',
+    'githubStatus', 'retryAttempt', 'retryDelayMs',
 ];
 
 export function withLogContext(fields, callback) {
