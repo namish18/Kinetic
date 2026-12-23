@@ -358,3 +358,7 @@ GitHub Actions runs automatically on every `push` and `pull_request` to catch re
 - **Flow Contract Tests**: Installs a pinned Flow CLI and runs `flow test` against the Cadence contracts under `backend/flow` (no production credentials or private keys required).
 
 Any failing check causes the workflow to fail and is reported directly on the pull request.
+
+### Dependency Security Scanning
+
+A separate `Dependency Security Scan` workflow checks backend and frontend dependency lockfiles and runs `npm audit` on every dependency change and on a weekly schedule. High and critical vulnerabilities fail the scan, and results are published in the workflow job summary, as a workflow artifact, and to GitHub code scanning. Dependabot checks backend, frontend, and GitHub Actions dependencies weekly. See [Dependency Security Scanning](docs/DEPENDENCY_SECURITY.md) for local commands, severity policy, and how to read the results.
