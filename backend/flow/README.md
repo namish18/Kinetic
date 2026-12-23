@@ -180,3 +180,12 @@ This command will deploy your project to Flow Mainnet. You can now interact with
 - [Flow Community Forum](https://forum.flow.com/)
 - [Flow Discord](https://discord.gg/flow)
 - [Flow Twitter](https://x.com/flow_blockchain)
+
+## Running Smart Contract Tests
+
+Run locally against the Flow emulator (no real funds required):
+```bash
+cd backend/flow
+flow test cadence/tests/KineticPayout_test.cdc
+```
+
