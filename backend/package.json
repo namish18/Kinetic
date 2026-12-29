@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "acorn": "^8.15.0",
-    "@helia/json": "^3.0.6",
+    "@helia/json": "^6.0.7",
     "@onflow/fcl": "^1.21.10",
     "blockstore-fs": "^2.0.1",
     "cors": "^2.8.5",
