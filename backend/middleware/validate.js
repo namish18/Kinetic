@@ -57,7 +57,8 @@ export function normalizeRepoName(input) {
     if (typeof input !== 'string') return '';
     let cleaned = input.trim();
     cleaned = cleaned.replace(/^https?:\/\//i, '');
-    cleaned = cleaned.replace(/^github\.com\//i, '');
+    cleaned = cleaned.replace(/^(?:www\.)?github\.com\//i, '');
+    cleaned = cleaned.replace(/\/+$/, '');
     cleaned = cleaned.replace(/\.git$/i, '');
     cleaned = cleaned.replace(/\/+$/, '');
     cleaned = cleaned.replace(/^\/+/, '');
@@ -73,13 +74,8 @@ export function normalizeRepoName(input) {
  */
 export function isValidRepoIdentifier(repoInput) {
     if (typeof repoInput !== 'string') return false;
-    let cleaned = repoInput.trim();
-    cleaned = cleaned.replace(/^https?:\/\//i, '');
-    cleaned = cleaned.replace(/^github\.com\//i, '');
-    cleaned = cleaned.replace(/\.git$/i, '');
-    cleaned = cleaned.replace(/\/+$/, '');
-    cleaned = cleaned.replace(/^\/+/, '');
-    const parts = cleaned.split('/').filter(Boolean);
+    const normalized = normalizeRepoName(repoInput);
+    const parts = normalized.split('/').filter(Boolean);
     if (parts.length !== 2) return false;
 
     const [owner, repo] = parts;
