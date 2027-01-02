@@ -110,6 +110,8 @@ describe('2. Repository Identifier Validation & Normalization', () => {
         assert.equal(normalizeRepoName('owner/repo'), 'owner/repo');
         assert.equal(normalizeRepoName('https://github.com/owner/repo'), 'owner/repo');
         assert.equal(normalizeRepoName('http://github.com/owner/repo.git'), 'owner/repo');
+        assert.equal(normalizeRepoName('https://github.com/owner/repo.git/'), 'owner/repo');
+        assert.equal(normalizeRepoName('https://www.github.com/owner/repo'), 'owner/repo');
         assert.equal(normalizeRepoName('github.com/owner/repo/'), 'owner/repo');
     });
 
