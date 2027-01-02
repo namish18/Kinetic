@@ -10,11 +10,11 @@ export const verifyWebhookSignature = (req, res, next) => {
     return res.status(500).json({ error: 'Server configuration error.' });
   }
 
-  if (!signature) {
+  if (typeof signature !== 'string' || !signature) {
     return res.status(401).json({ error: 'Missing X-Hub-Signature-256 header.' });
   }
 
-  const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body));
+  const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body ?? {}));
   const hmac = crypto.createHmac('sha256', secret);
   const digest = `sha256=${hmac.update(rawBody).digest('hex')}`;
 
